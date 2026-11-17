@@ -157,9 +157,12 @@ f.append(table([["Mesure", "Définition"],
                 ["SHORT-TERM", "Sonie sur les 3 dernières secondes ; MAX : maximum depuis la remise à zéro."],
                 ["MOMENTARY", "Sonie sur les 400 dernières millisecondes ; MAX : maximum depuis la remise à zéro."],
                 ["RANGE (LRA)", "Plage de sonie (EBU Tech 3342) : écart entre les passages forts et faibles (centiles 10 et 95 du court terme, sans les passages plus de 20 LU sous la moyenne). Pop / rock masterisé : 4 à 8 LU ; film, classique : 15 LU et plus."],
-                ["TRUE PEAK", "Crête maximale, y compris entre les échantillons (suréchantillonnage 4x, filtre officiel BS.1770-4), avec le détail L et R. Rouge si elle dépasse le true peak de la cible."],
+                ["TRUE PEAK", "Crête maximale, y compris entre les échantillons, avec le détail L et R. Rouge si elle dépasse le true peak de la cible. Deux modes (clic droit &gt; True peak), voir ci-dessous."],
                 ["PLR", "True peak moins sonie intégrée : la marge dynamique. Plus elle est petite, plus le master est écrasé (souvent 8 à 12 dB pour un master moderne)."]],
                [28 * mm, W - 28 * mm]))
+f.append(P("True peak : deux modes", "h2"))
+f += bullets(["<b>High precision</b> (par défaut) : interpolateur 8x de 512 coefficients avec affinage de la crête. Erreur inférieure à 0,001 dB de 50 Hz à 20 kHz, à 44,1, 48 et 96 kHz : c'est la vraie crête du signal analogique reconstruit.",
+              "<b>ITU-R BS.1770-4 (4x)</b> : le filtre officiel de la norme, celui de la plupart des outils de mesure. Il peut s'écarter de la vraie crête de ±0,3 dB selon la fréquence ; à choisir pour retrouver exactement le chiffre d'un autre meter conforme à la norme."])
 f.append(P("Couleurs", "h2"))
 f += bullets(["<b>Vert</b> : à ±1 LU de la cible.", "<b>Orange</b> : 1 à 3 LU au-dessus de la cible.", "<b>Rouge</b> : plus de 3 LU au-dessus.", "<b>Blanc</b> : en dessous de la cible."])
 f.append(P("Les couleurs s'appliquent à INTEGRATED, à l'écart à la cible et à SHORT-TERM. Les valeurs « −.− » signifient que la mesure n'a pas encore assez de signal (400 ms pour le momentané, 3 s pour le court terme).", "small"))
@@ -170,7 +173,9 @@ f.append(KeepTogether([P("Précision vérifiée", "h2"), P("La sonie intégrée 
                 ["Tech 3341 cas 4 : −72 / −36 / −23 / −36 / −72 dBFS", "−23,0 ± 0,1", "−23,01"],
                 ["Tech 3341 cas 5 : −26 / −20 / −26 dBFS", "−23,0 ± 0,1", "−22,98"],
                 ["Tech 3342 LRA cas 1 à 4", "10 / 5 / 20 / 15 LU ± 1", "10,0 / 5,0 / 20,0 / 15,0"],
-                ["True peak : sinus 997 Hz à 0 dBFS", "0,0 dBTP", "0,0"],
+                ["True peak haute précision : sinus de 50 Hz à 20 kHz, phases au hasard", "0,0 dBTP", "erreur &lt; 0,001 dB"],
+                ["Fréquences dont fs / 50 n'est pas entier (11 025, 37 800 Hz)", "−23,0 ± 0,1", "−22,95 / −22,99"],
+                ["Pause à −10 dBFS entre deux passages à −23 dBFS", "−23,0", "−22,99"],
                 ["Son en sortie", "identique à l'entrée", "écart 0 (bit à bit)"]],
                [W - 70 * mm, 36 * mm, 34 * mm])]))
 
@@ -228,7 +233,7 @@ f += bullets(["<b>Vectorscope</b> : chaque point est un échantillon tourné de 
 # ---------- 10. Transport ----------
 f.append(P("10. Remise à zéro et transport", "h1"))
 f += bullets(["<b>RESET</b> (bouton rond en haut à droite, clic sur le panneau des mesures ou clic droit &gt; <b>Reset meters</b>) : remet à zéro l'intégrée, le LRA, les maxima, le true peak, l'historique et les crêtes du spectre.",
-              "<b>Pause when transport stopped</b> (clic droit, allumé par défaut) : quand la lecture de Reaper est arrêtée, l'intégrée, le LRA, les maxima et le true peak ne bougent plus ; le momentané, le court terme et les barres restent en direct (pratique en monitoring). Les zones en pause sont assombries dans l'historique et l'en-tête affiche PAUSED.",
+              "<b>Pause when transport stopped</b> (clic droit, allumé par défaut) : quand la lecture de Reaper est arrêtée, l'intégrée, le LRA, les maxima et le true peak ne bougent plus ; le momentané, le court terme et les barres restent en direct (pratique en monitoring). Les zones en pause sont assombries dans l'historique et l'en-tête affiche PAUSED. À la reprise, les fenêtres de mesure repartent de zéro : rien de ce qui a été écouté transport arrêté n'entre dans l'intégrée.",
               "<b>Reset on playback start</b> (clic droit, coupé par défaut) : remet tout à zéro à chaque lancement de la lecture. Pratique pour mesurer un morceau entier à chaque passage.",
               "Pour mesurer un morceau : RESET, lancez la lecture depuis le début et laissez jouer jusqu'à la fin. L'intégrée finale est la valeur à comparer à la cible."])
 
@@ -245,7 +250,7 @@ wt = Table([[[P("La fenêtre s'ouvre à la taille par défaut (<b>60 %</b>) et n
              [img(bars, 66 * mm), P("Au repos (barre de cible) et pendant un réglage (ligne d'état).", "small")]]], colWidths=[W - 70 * mm, 70 * mm])
 wt.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
 f.append(wt)
-f.append(P("Le clic droit sur le fond de la fenêtre ouvre le menu principal : Loudness target, Reset meters, Freeze display, Pause when transport stopped, Reset on playback start, Display range, History length, Analyzer, MIDI, Plugin size, Glow intensity.", "small"))
+f.append(P("Le clic droit sur le fond de la fenêtre ouvre le menu principal : Loudness target, Reset meters, Freeze display, Pause when transport stopped, Reset on playback start, True peak, Display range, History length, Analyzer, MIDI, Plugin size, Glow intensity.", "small"))
 
 # ---------- 13. Conseils ----------
 f.append(P("13. Conseils d'utilisation", "h1"))
@@ -261,12 +266,12 @@ f.append(KeepTogether([P("14. Caractéristiques techniques", "h1"), table([
     ["Son", "inchangé, à l'échantillon près"],
     ["Sonie", "EBU R128 / ITU-R BS.1770-4 : filtre K, momentanée (400 ms), court terme (3 s), intégrée (blocs de 400 ms, recouvrement 75 %, seuils −70 LUFS et −10 LU), calcul exact jusqu'à 12 heures ; vérifiée avec les signaux EBU Tech 3341"],
     ["LRA", "EBU Tech 3342 : court terme toutes les 100 ms, seuils −70 LUFS et −20 LU, centiles 10 et 95"],
-    ["True peak", "BS.1770-4 annexe 2, suréchantillonnage 4x (filtre de 48 coefficients), par canal"],
+    ["True peak", "par canal ; haute précision : polyphase 8x de 512 coefficients (sinc + Kaiser) et affinage parabolique, erreur &lt; 0,001 dB jusqu'à 20 kHz ; ou ITU-R BS.1770-4 annexe 2 (4x, 48 coefficients)"],
     ["Historique", "50 points par seconde, 10 s à 5 min, 3 échelles"],
     ["Spectre", "FFT 8 192 points, Blackman-Harris, mid et side, pente 4,5 dB/oct, maintien des crêtes"],
     ["Stéréo", "vectorscope à zoom automatique, corrélation, équilibre et side / mid sur 300 ms"],
     ["Cibles", "10 cibles (Spotify, Apple Music, YouTube, Amazon, Deezer, SoundCloud, Podcast, CD / Club, EBU R128, ATSC A/85)"],
-    ["Charge processeur", "environ 0,3 % d'un cœur (48 kHz, stéréo, mesure indicative)"],
+    ["Charge processeur", "environ 1,4 % d'un cœur en haute précision, 0,2 % en mode ITU (48 kHz, stéréo, mesure indicative)"],
     ["MIDI", "MIDI Learn sur Target, Freeze, Reset, Pause When Stopped, Reset On Play ; aucun CC par défaut"],
     ["Fenêtre", "60 / 75 / 100 %, jusqu'à 150 %, jamais sous 60 % ; anti-gel sous Windows"]],
     [30 * mm, W - 30 * mm], header=False)]))

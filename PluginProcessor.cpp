@@ -47,7 +47,6 @@ LoudmixProcessor::LoudmixProcessor()
     auto g = [this] (const char* id) { return apvts.getRawParameterValue (id); };
     prm = { g ("target"), g ("freeze"), g ("reset"), g ("pause"), g ("autoReset") };
     for (auto& v : tpPeak) v = 0.0f;
-    for (auto& v : spPeak) v = 0.0f;
     for (auto& v : tpMax) v = 0.0f;
     for (int i = 0; i < 128; ++i) { ccMap[i] = -1; ccMin[i] = 127; ccMax[i] = 0; }
     for (int i = 0; i < kMaxParams; ++i) { pendingValue[i] = 0.0f; pendingSet[i] = false; }
@@ -77,12 +76,13 @@ void LoudmixProcessor::prepareToPlay (double sampleRate, int)
 }
 
 //==============================================================================
-void LoudmixProcessor::Fifo::push (float x, float y)
+void LoudmixProcessor::Fifo::pushBlock (const float* x, const float* y, int n)
 {
     int s1, n1, s2, n2;
-    fifo.prepareToWrite (1, s1, n1, s2, n2);
-    if (n1 > 0) { a[(size_t) s1] = x; b[(size_t) s1] = y; }
-    fifo.finishedWrite (n1);
+    fifo.prepareToWrite (n, s1, n1, s2, n2);
+    if (n1 > 0) { std::copy (x, x + n1, a.begin() + s1); std::copy (y, y + n1, b.begin() + s1); }
+    if (n2 > 0) { std::copy (x + n1, x + n1 + n2, a.begin() + s2); std::copy (y + n1, y + n1 + n2, b.begin() + s2); }
+    fifo.finishedWrite (n1 + n2);
 }
 
 int LoudmixProcessor::Fifo::pull (float* dx, float* dy, int n)
@@ -158,56 +158,58 @@ void LoudmixProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mid
     }
 
     //-------------------------------------------------------------- mesure (le son n'est pas touché)
+    meter.setHighPrecision (tpMode.load() == 0);
+    meter.setPrecisionFloor (Decibels::decibelsToGain (currentTarget().tp - 1.0));   // précision complète dès 1 dB sous la limite de la cible
     const float* L = buffer.getReadPointer (0);
     const float* R = numCh > 1 ? buffer.getReadPointer (1) : L;
-    float sp[2] = { 0, 0 }, tpk[2] = { 0, 0 };
-    bool sig = false;
-    for (int i = 0; i < n; ++i)
+    constexpr int kChunk = 1024;
+    float bm[kChunk], bs[kChunk];                                   // mid / side du morceau en cours (vers l'analyseur)
+    for (int start = 0; start < n; start += kChunk)
     {
-        const double l = L[i], r = numCh > 1 ? R[i] : 0.0;
-        if (meter.process (l, r, run))
+        const int len = jmin (kChunk, n - start);
+        for (int j = 0; j < len; ++j)
         {
-            const double t0 = meter.takeBlockTp (0), t1 = numCh > 1 ? meter.takeBlockTp (1) : t0;
-            const double s0 = meter.takeBlockSp (0), s1 = numCh > 1 ? meter.takeBlockSp (1) : s0;
-            ignoreUnused (s0, s1);
-            int s1i, n1, s2i, n2;
-            histFifo.prepareToWrite (1, s1i, n1, s2i, n2);
-            if (n1 > 0) histData[(size_t) s1i] = { (float) meter.momentary, (float) meter.shortTerm, (float) loudmix::gainToDb (jmax (t0, t1)), (uint8_t) (run ? 1 : 0) };
-            histFifo.finishedWrite (n1);
+            const int i = start + j;
+            const double l = L[i], r = numCh > 1 ? (double) R[i] : 0.0;
+            if (meter.process (l, r, run))
+            {
+                const double t0 = meter.takeBlockTp (0), t1 = numCh > 1 ? meter.takeBlockTp (1) : t0;
+                int s1i, n1, s2i, n2;
+                histFifo.prepareToWrite (1, s1i, n1, s2i, n2);
+                if (n1 > 0) histData[(size_t) s1i] = { (float) meter.momentary, (float) meter.shortTerm, (float) loudmix::gainToDb (jmax (t0, t1)), (uint8_t) (run ? 1 : 0) };
+                histFifo.finishedWrite (n1);
+            }
+            // stéréo : corrélation, équilibre, niveau de side (moyennes de 300 ms)
+            const double rr = numCh > 1 ? r : l;
+            const double mid = 0.5 * (l + rr), side = 0.5 * (l - rr);
+            cLL += (l * l - cLL) * aCorr; cRR += (rr * rr - cRR) * aCorr; cLR += (l * rr - cLR) * aCorr;
+            cMM += (mid * mid - cMM) * aCorr; cSS += (side * side - cSS) * aCorr;
+            bm[j] = (float) mid; bs[j] = (float) side;
         }
-        // stéréo : corrélation, équilibre, niveau de side (moyennes de 300 ms)
-        const double rr = numCh > 1 ? (double) R[i] : (double) L[i];
-        const double mid = 0.5 * (l + rr), side = 0.5 * (l - rr);
-        cLL += (l * l - cLL) * aCorr; cRR += (rr * rr - cRR) * aCorr; cLR += (l * rr - cLR) * aCorr;
-        cMM += (mid * mid - cMM) * aCorr; cSS += (side * side - cSS) * aCorr;
-        specFifo.push ((float) mid, (float) side);
-        scopeFifo.push ((float) l, (float) rr);
-        if (! sig && (L[i] != 0.0f || (numCh > 1 && R[i] != 0.0f))) sig = true;
+        // un seul passage par FIFO pour tout le morceau (au lieu d'un par échantillon)
+        specFifo.pushBlock (bm, bs, len);
+        scopeFifo.pushBlock (L + start, R + start, len);
     }
-    // crêtes du bloc pour les barres
-    for (int c = 0; c < 2; ++c)
-    {
-        const int cc = numCh > 1 ? c : 0;
-        tpk[c] = (float) meter.takeBarTp (cc); sp[c] = (float) meter.takeBarSp (cc);
-    }
-    if (numCh == 1) { meter.takeBarTp (1); meter.takeBarSp (1); }
+    float tpk[2];
+    for (int c = 0; c < 2; ++c) tpk[c] = (float) meter.takeBarTp (numCh > 1 ? c : 0);
+    if (numCh == 1) meter.takeBarTp (1);
 
     //-------------------------------------------------------------- vers l'interface
     auto maxAtomic = [] (std::atomic<float>& a, float v) { float o = a.load(); while (v > o && ! a.compare_exchange_weak (o, v)) {} };
-    for (int c = 0; c < 2; ++c) { maxAtomic (tpPeak[c], tpk[c]); maxAtomic (spPeak[c], sp[c]); }
+    for (int c = 0; c < 2; ++c) maxAtomic (tpPeak[c], tpk[c]);
     tpMax[0] = (float) meter.tpMax[0];
     tpMax[1] = (float) (numCh > 1 ? meter.tpMax[1] : meter.tpMax[0]);
     momentary = (float) meter.momentary; shortTerm = (float) meter.shortTerm;
     maxM = (float) meter.maxM; maxS = (float) meter.maxS;
-    const double eps = 1.0e-10;
-    if (cLL + cRR > eps)
+    const double tiny = 1.0e-10;                                   // ~ -100 dBFS
+    if (cLL + cRR > tiny)
     {
-        corr = (float) jlimit (-1.0, 1.0, cLR / std::sqrt (jmax (cLL * cRR, 1.0e-30)));
+        // un canal muet : aucune relation de phase (0), et non ±1 par division presque nulle
+        corr = (cLL > tiny && cRR > tiny) ? (float) jlimit (-1.0, 1.0, cLR / std::sqrt (cLL * cRR)) : 0.0f;
         balanceDb = (float) jlimit (-40.0, 40.0, 10.0 * std::log10 ((cLL + 1.0e-20) / (cRR + 1.0e-20)));
         sideDb = (float) jlimit (-100.0, 40.0, 10.0 * std::log10 ((cSS + 1.0e-20) / (cMM + 1.0e-20)));
     }
     hasSignal = cLL + cRR > 1.0e-9;
-    ignoreUnused (sig);
 }
 
 //==============================================================================
@@ -271,6 +273,7 @@ void LoudmixProcessor::getStateInformation (MemoryBlock& dest)
     state.setProperty ("scale", scaleIdx.load(), nullptr);
     state.setProperty ("specMode", specMode.load(), nullptr);
     state.setProperty ("specHold", specHold.load(), nullptr);
+    state.setProperty ("tpMode", tpMode.load(), nullptr);
     String map;
     for (int c = 0; c < 128; ++c)
         if (ccMap[c].load() >= 0)
@@ -293,6 +296,7 @@ void LoudmixProcessor::setStateInformation (const void* data, int size)
         scaleIdx   = jlimit (0, 2, (int) t.getProperty ("scale", 0));
         specMode   = jlimit (0, 1, (int) t.getProperty ("specMode", 0));
         specHold   = (bool) t.getProperty ("specHold", true);
+        tpMode     = jlimit (0, 1, (int) t.getProperty ("tpMode", 0));
         for (auto& x : ccMap) x = -1;
         for (auto& e : StringArray::fromTokens (t.getProperty ("midiMap").toString(), ";", ""))
         {
