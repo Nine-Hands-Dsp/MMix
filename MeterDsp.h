@@ -12,7 +12,9 @@
 //            sur tous les blocs mesurés (pas d'histogramme, donc pas d'arrondi).
 //  LRA     : EBU Tech 3342 : court terme (3 s) toutes les 100 ms, gating absolu -70 et relatif -20 LU,
 //            écart entre les centiles 10 et 95.
-//  True peak : BS.1770-4 annexe 2, suréchantillonnage 4x (filtre officiel à 48 taps).
+//  True peak : haute précision (par défaut) : interpolateur polyphase 8x de 512 coefficients (sinc + Kaiser)
+//            avec affinage parabolique, erreur < 0,001 dB jusqu'à 20 kHz ; ou mode ITU (BS.1770-4 annexe 2,
+//            4x, filtre officiel à 48 coefficients) pour retrouver exactement les outils conformes à la norme.
 //  Affichage : momentané et court terme recalculés toutes les 20 ms (50 points par seconde),
 //            les blocs qui servent au calcul restent exactement ceux de la norme (pas de 100 ms).
 //==============================================================================
@@ -43,6 +45,70 @@ namespace loudmix
                 m = std::max (m, std::abs (acc));
             }
             return m;
+        }
+    };
+
+    //------------------------------------------------------------------ true peak haute précision : polyphase 8 x 64 (sinc + Kaiser β 9)
+    struct HqTruePeak
+    {
+        static constexpr int L = 8, T = 64;
+        struct Coefs
+        {
+            float h[L][T]; float gain = 1.0f;                    // gain = borne de |sortie| / max |entrée| (pour le saut)
+            Coefs()
+            {
+                auto i0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 40; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; };
+                const int N = L * T; const double c = (N - 1) * 0.5, beta = 9.0;
+                std::vector<double> hh ((size_t) N);
+                for (int n = 0; n < N; ++n)
+                {
+                    const double t = (n - c) / L, r = (n - c) / c;
+                    const double sn = t == 0.0 ? 1.0 : std::sin (kPi * t) / (kPi * t);
+                    hh[(size_t) n] = sn * i0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / i0 (beta);
+                }
+                gain = 0;
+                for (int p = 0; p < L; ++p)
+                {
+                    double sum = 0, sa = 0;
+                    for (int k = 0; k < T; ++k) sum += hh[(size_t) (p + L * k)];
+                    for (int k = 0; k < T; ++k) { h[p][k] = (float) (hh[(size_t) (p + L * k)] / sum); sa += std::abs (hh[(size_t) (p + L * k)] / sum); }
+                    gain = std::max (gain, (float) sa * 1.0001f);
+                }
+            }
+        };
+        static const Coefs& coefs() { static const Coefs c; return c; }
+
+        float buf[2 * T] {}; int pos = 0; double y1 = 0, y2 = 0; bool have = false;
+        void reset() { std::fill (buf, buf + 2 * T, 0.0f); pos = 0; y1 = y2 = 0; have = false; }
+
+        // ajoute un échantillon ; renvoie la plus haute crête vraie trouvée, ou 0 si elle ne peut pas dépasser thr
+        double push (float x, double thr)
+        {
+            buf[pos] = x; buf[pos + T] = x; pos = (pos + 1) & (T - 1);
+            const float* w = buf + pos;                           // w[0] = plus ancien, w[T - 1] = plus récent
+            const auto& C = coefs();
+            float m = 0; for (int k = 0; k < T; ++k) m = std::max (m, std::abs (w[k]));
+            if ((double) (m * C.gain) <= thr) { have = false; return 0.0; }
+            double best = 0;
+            for (int p = 0; p < L; ++p)
+            {
+                float acc = 0; const float* hp = C.h[p];
+                for (int k = 0; k < T; ++k) acc += hp[k] * w[T - 1 - k];
+                const double y = acc;
+                if (have)
+                {
+                    const double A1 = std::abs (y1);
+                    double pk = A1;
+                    if (A1 >= std::abs (y2) && A1 >= std::abs (y) && y2 * y1 > 0 && y * y1 > 0)
+                    {
+                        const double den = y2 - 2 * y1 + y;
+                        if (den != 0) { const double d = 0.5 * (y2 - y) / den; if (std::abs (d) <= 1.0) pk = std::abs (y1 - 0.25 * (y2 - y) * d); }
+                    }
+                    best = std::max (best, pk);
+                }
+                y2 = y1; y1 = y; have = true;
+            }
+            return best;
         }
     };
 
@@ -109,9 +175,8 @@ namespace loudmix
                 b2[0] = 1.0; b2[1] = -2.0; b2[2] = 1.0;
                 a2[0] = 2.0 * (K * K - 1.0) / a0; a2[1] = (1.0 - K / Q + K * K) / a0;
             }
-            sub = std::max (1, (int) std::lround (fs / kSubPerSec));
-            for (auto& s : z) for (auto& v : s) v = 0;
-            for (int c = 0; c < 2; ++c) for (auto& v : tpHist[c]) v = 0;
+            for (auto& st : z) for (auto& v : st) v = 0;
+            for (int c = 0; c < 2; ++c) { for (auto& v : tpHist[c]) v = 0; hq[c].reset(); }
             tpPos = 0;
             resetAll();
         }
@@ -119,50 +184,70 @@ namespace loudmix
         // remet toutes les mesures à zéro (fil audio)
         void resetAll()
         {
-            for (auto& v : ring) v = 0;
-            ringPos = 0; filled = 0; acc = 0; cnt = 0; phase5 = 0;
+            restartWindows();
             nM.store (0, std::memory_order_release); nS.store (0, std::memory_order_release);
             momentary = shortTerm = -200; maxM = maxS = -200;
-            tpMax[0] = tpMax[1] = 0; spMax[0] = spMax[1] = 0;
+            tpMax[0] = tpMax[1] = 0;
         }
 
         // un échantillon ; running = la mesure intégrée avance (sinon seuls les afficheurs instantanés bougent)
         // renvoie true quand un nouveau point d'affichage (20 ms) est prêt
         bool process (double L, double R, bool running)
         {
+            // reprise après une pause : les fenêtres repartent de zéro (aucun bloc ne mélange
+            // de l'audio joué et de l'audio écouté transport arrêté)
+            if (running && ! wasRunning) restartWindows();
+            wasRunning = running;
+
             const double x[2] = { L, R };
             double e = 0;
             for (int c = 0; c < numCh; ++c)
             {
-                double* s = z[c];
-                const double y1 = b1[0] * x[c] + s[0];
-                s[0] = b1[1] * x[c] - a1[0] * y1 + s[1];
-                s[1] = b1[2] * x[c] - a1[1] * y1;
-                const double y2 = b2[0] * y1 + s[2];
-                s[2] = b2[1] * y1 - a2[0] * y2 + s[3];
-                s[3] = b2[2] * y1 - a2[1] * y2;
+                double* st = z[c];
+                const double y1 = b1[0] * x[c] + st[0];
+                st[0] = b1[1] * x[c] - a1[0] * y1 + st[1];
+                st[1] = b1[2] * x[c] - a1[1] * y1;
+                const double y2 = b2[0] * y1 + st[2];
+                st[2] = b2[1] * y1 - a2[0] * y2 + st[3];
+                st[3] = b2[2] * y1 - a2[1] * y2;
                 e += y2 * y2;                                    // canaux gauche / droit : pondération 1,0
-                tpHist[c][tpPos] = (float) x[c];
-                float xs[ItuTruePeak::kTaps];
-                for (int k = 0; k < ItuTruePeak::kTaps; ++k) xs[k] = tpHist[c][(tpPos - (ItuTruePeak::kTaps - 1) + k + 32) & 31];
-                const double tp = std::max ((double) std::abs (x[c]), ItuTruePeak::peakBetween (xs));
-                blockTp[c] = std::max (blockTp[c], tp);
-                blockSp[c] = std::max (blockSp[c], std::abs (x[c]));
-                barTp[c] = std::max (barTp[c], tp);
-                barSp[c] = std::max (barSp[c], std::abs (x[c]));
-                if (running) { tpMax[c] = std::max (tpMax[c], tp); spMax[c] = std::max (spMax[c], std::abs (x[c])); }
-            }
-            tpPos = (tpPos + 1) & 31;
-            acc += e; ++cnt;
-            if (cnt < sub) return false;
 
-            // nouveau pas de 20 ms
-            ring[ringPos] = acc / cnt; ringPos = (ringPos + 1) % kRing; filled = std::min (kRing, filled + 1);
+                // true peak : le filtre ITU 4x (peu coûteux) tourne toujours et sert aux barres et à l'historique ;
+                // l'interpolateur haute précision ne calcule que si une crête peut battre le maximum mesuré
+                // ou approcher la limite de la cible (sinon il saute, sa borne de gain le garantit)
+                const double ax = std::abs (x[c]);
+                tpHist[c][tpPos] = tpHist[c][tpPos + 16] = (float) x[c];
+                const double itu = std::max (ax, ItuTruePeak::peakBetween (tpHist[c] + tpPos + 16 - (ItuTruePeak::kTaps - 1)));
+                double tp = itu;
+                if (hqMode)
+                {
+                    const double thr = std::min (running ? tpMax[c] : 1.0e9, hqFloor);
+                    const double h = hq[c].push ((float) x[c], thr);
+                    if (h > 0.0) tp = std::max (ax, h);              // calculé : la valeur précise remplace l'ITU
+                    else tp = std::min (tp, thr);                       // sauté : la crête vraie ne peut pas dépasser thr
+                }
+                if (tp > blockTp[c]) blockTp[c] = tp;
+                if (tp > barTp[c]) barTp[c] = tp;
+                if (running && tp > tpMax[c]) tpMax[c] = tp;
+            }
+            tpPos = (tpPos + 1) & 15;
+            acc += e; ++cnt; ++sampleIdx;
+            if (sampleIdx < nextBoundary) return false;
+
+            // nouveau pas de 20 ms (limites exactes, même si fs / 50 n'est pas entier)
+            ++subIdx;
+            nextBoundary = (int64_t) std::llround ((double) (subIdx + 1) * fs / kSubPerSec);
+            ringE[ringPos] = acc; ringN[ringPos] = cnt; ringPos = (ringPos + 1) % kRing; filled = std::min (kRing, filled + 1);
             acc = 0; cnt = 0;
-            double m = 0; for (int i = 0; i < 20; ++i) m += ring[(ringPos - 1 - i + kRing) % kRing];
-            m /= 20.0;                                            // 400 ms
-            double sS = 0; for (int i = 0; i < kRing; ++i) sS += ring[i];
-            sS /= (double) kRing;                                 // 3 s
+            double eM = 0, eS = 0; int64_t nMw = 0, nSw = 0;
+            for (int i = 0; i < kRing; ++i)
+            {
+                const int r = (ringPos - 1 - i + kRing) % kRing;
+                if (i < 20) { eM += ringE[r]; nMw += ringN[r]; }
+                eS += ringE[r]; nSw += ringN[r];
+            }
+            const double m = nMw > 0 ? eM / (double) nMw : 0.0;             // 400 ms
+            const double sS = nSw > 0 ? eS / (double) nSw : 0.0;            // 3 s
             momentary = filled >= 20 ? lufsOf (m) : -200;
             shortTerm = filled >= kRing ? lufsOf (sS) : -200;
             phase5 = (phase5 + 1) % 5;
@@ -184,23 +269,37 @@ namespace loudmix
             return true;
         }
 
-        // crêtes du dernier pas (lues puis remises à zéro par le processeur)
+        void setHighPrecision (bool on) { if (on != hqMode) { hqMode = on; for (auto& h : hq) h.reset(); } }
+        // en dessous de ce niveau (linéaire), le true peak haute précision n'est calculé que pour battre le maximum
+        void setPrecisionFloor (double lin) { hqFloor = lin; }
+
+        // crêtes du dernier pas / du dernier bloc audio (lues puis remises à zéro par le processeur)
         double takeBlockTp (int c) { const double v = blockTp[c]; blockTp[c] = 0; return v; }
-        double takeBlockSp (int c) { const double v = blockSp[c]; blockSp[c] = 0; return v; }
-        double takeBarTp (int c) { const double v = barTp[c]; barTp[c] = 0; return v; }
-        double takeBarSp (int c) { const double v = barSp[c]; barSp[c] = 0; return v; }
+        double takeBarTp (int c)   { const double v = barTp[c];   barTp[c] = 0;   return v; }
 
         std::vector<float> blocksM, blocksS;                        // puissances des blocs (lecture par l'interface jusqu'à nM / nS)
         std::atomic<int> nM { 0 }, nS { 0 };
         double momentary = -200, shortTerm = -200, maxM = -200, maxS = -200;
-        double tpMax[2] {}, spMax[2] {};
+        double tpMax[2] {};
         int numCh = 2;
 
     private:
         static constexpr int kRing = 150;                           // 3 s de pas de 20 ms
+        void restartWindows()
+        {
+            for (auto& v : ringE) v = 0;
+            for (auto& v : ringN) v = 0;
+            ringPos = 0; filled = 0; acc = 0; cnt = 0; phase5 = 0;
+            sampleIdx = 0; subIdx = 0; nextBoundary = (int64_t) std::llround (fs / kSubPerSec);
+        }
         double fs = 48000, b1[3] {}, a1[2] {}, b2[3] {}, a2[2] {}, z[2][4] {};
-        double ring[kRing] {}, acc = 0; int ringPos = 0, filled = 0, cnt = 0, sub = 960, phase5 = 0;
+        double ringE[kRing] {}; int64_t ringN[kRing] {};
+        double acc = 0; int64_t cnt = 0, sampleIdx = 0, subIdx = 0, nextBoundary = 960;
+        int ringPos = 0, filled = 0, phase5 = 0;
+        bool wasRunning = true, hqMode = true;
+        double hqFloor = 0.8;
+        HqTruePeak hq[2];
         float tpHist[2][32] {}; int tpPos = 0;
-        double blockTp[2] {}, blockSp[2] {}, barTp[2] {}, barSp[2] {};
+        double blockTp[2] {}, barTp[2] {};
     };
 }

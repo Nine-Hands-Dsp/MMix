@@ -841,6 +841,13 @@ LoudmixEditor::LoudmixEditor (LoudmixProcessor& p)
     setScaleIndex (proc.uiSizeIdx.load());
 
     for (auto* prm : proc.getParameters()) lastVals.push_back (prm->getValue());
+    {   // la fenêtre était fermée : on jette ce qui s'est accumulé, l'historique repart de maintenant
+        std::vector<LoudmixProcessor::HistPoint> h ((size_t) LoudmixProcessor::kHistFifo);
+        while (proc.pullHistory (h.data(), (int) h.size()) > 0) {}
+        std::vector<float> a ((size_t) LoudmixProcessor::kFifoSize), b ((size_t) LoudmixProcessor::kFifoSize);
+        while (proc.specFifo.pull (a.data(), b.data(), (int) a.size()) > 0) {}
+        while (proc.scopeFifo.pull (a.data(), b.data(), (int) a.size()) > 0) {}
+    }
     lastResetCount = proc.resetCount.load();
     startTimerHz (30);
 }
@@ -1063,6 +1070,9 @@ void LoudmixEditor::showMainMenu()
     spec.addItem (141, "Mid only", true, proc.specMode.load() == 1);
     spec.addSeparator();
     spec.addItem (142, "Peak hold", true, proc.specHold.load());
+    PopupMenu tpm;
+    tpm.addItem (144, "High precision (8x, < 0.001 dB)", true, proc.tpMode.load() == 0);
+    tpm.addItem (145, "ITU-R BS.1770-4 (4x)", true, proc.tpMode.load() == 1);
     midi.addItem (160, "Right-click a button to learn", false, false);
     for (auto id : { "freeze", "reset", "pause", "autoReset" })
     {
@@ -1082,6 +1092,7 @@ void LoudmixEditor::showMainMenu()
     m.addItem (151, "Freeze display", true, proc.prm.freeze->load() > 0.5f);
     m.addItem (152, "Pause when transport stopped", true, proc.prm.pause->load() > 0.5f);
     m.addItem (153, "Reset on playback start", true, proc.prm.autoReset->load() > 0.5f);
+    m.addSubMenu ("True peak", tpm);
     m.addSubMenu ("Display range", scale);
     m.addSubMenu ("History length", hist);
     m.addSubMenu ("Analyzer", spec);
@@ -1096,6 +1107,7 @@ void LoudmixEditor::showMainMenu()
         else if (r >= 130 && r < 134) proc.historyIdx = r - 130;
         else if (r == 140 || r == 141) proc.specMode = r - 140;
         else if (r == 142) { proc.specHold = ! proc.specHold.load(); spectrum.clearHold(); }
+        else if (r == 144 || r == 145) { proc.tpMode = r - 144; showStatus (r == 144 ? "TRUE PEAK  HIGH PRECISION 8X" : "TRUE PEAK  ITU-R BS.1770-4"); }
         else if (r == 150) resetAll();
         else if (r == 151) toggleParam ("freeze");
         else if (r == 152) toggleParam ("pause");

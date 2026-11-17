@@ -131,31 +131,51 @@ int main (int argc, char** argv)
         runSegments ({ { -40, 20 }, { -20, 20 } }, fs, I, L, S, M);   check ("Cas 3 : -40 / -20 dBFS : LRA", L, 20.0, 1.0, 1.0);
         runSegments ({ { -50, 20 }, { -35, 20 }, { -20, 20 }, { -35, 20 }, { -50, 20 } }, fs, I, L, S, M); check ("Cas 4 : -50 / -35 / -20 / -35 / -50 dBFS : LRA", L, 15.0, 1.0, 1.0);
 
-        std::cout << "== True peak (BS.1770-4, 4x) ==\n";
-        // sinus fs/4 déphasé de 45° : échantillons à 0,5 -> crête vraie 0,707 (-3,01 dBTP), crête d'échantillon -6,02 dB
-        for (double off : { 0.25, 0.125 })
-        {
-            LoudmixProcessor p; p.setPlayConfigDetails (2, 2, fs, B); p.prepareToPlay (fs, B);
-            AudioBuffer<float> x (2, B); int64 n0 = 0;
-            const double f = fs / 4.0, amp = Decibels::decibelsToGain (-3.0103);
-            for (int k = 0; k < 40; ++k)
+        std::cout << "== True peak : sinus de 50 Hz a 20 kHz, phases aleatoires, crete vraie 0 dBTP ==\n";
+        for (int mode = 0; mode < 2; ++mode)
+            for (double f0 : { 44100.0, 48000.0, 96000.0 })
             {
-                for (int i = 0; i < B; ++i) { const float v = (float) (amp * std::sin (2 * MathConstants<double>::pi * (f * (double) (n0 + i) / fs + off))); x.setSample (0, i, v); x.setSample (1, i, v); }
-                n0 += B; p.processBlock (x, midi);
+                std::mt19937 rg (7); std::uniform_real_distribution<double> U (0.0, 1.0);
+                double worst = 0;
+                for (double fr : { 50.0, 997.0, 3000.0, 5000.0, 8000.0, 10000.0, 12000.0, 15000.0, 18000.0, 19000.0, 20000.0 })
+                    for (int t = 0; t < 12; ++t)
+                    {
+                        loudmix::Meter m; m.prepare (f0, 1); m.setHighPrecision (mode == 0);
+                        const double ph = U (rg) * 6.283185307;
+                        for (int i = 0; i < 6000; ++i) m.process (std::sin (2 * MathConstants<double>::pi * fr * i / f0 + ph), 0.0, i > 400);
+                        worst = jmax (worst, std::abs (loudmix::gainToDb (m.tpMax[0])));
+                    }
+                const String nm = String (mode == 0 ? "Haute precision 8x" : "ITU-R BS.1770-4 4x") + " @ " + String ((int) f0) + " Hz : erreur maximale";
+                if (mode == 0) check (nm, worst, 0.0, 0.0, 0.01);
+                else std::cout << "  info  " << nm.paddedRight (' ', 58) << String (worst, 3).paddedLeft (' ', 9) << " dB (tolerance de la norme)\n";
             }
-            check ("Sinus fs/4, crete vraie -3,01 dBTP (phase " + String (off, 3) + ")", loudmix::gainToDb (p.tpMax[0].load()), -3.01, 0.4, 0.2);
+
+        std::cout << "== Cas limites ==\n";
+        // fréquence d'échantillonnage dont fs / 50 n'est pas entier
+        for (double f0 : { 11025.0, 37800.0 })
+        {
+            runSegments ({ { -23.0, 20.0 } }, f0, I, L, S, M);
+            check ("Sinus -23 dBFS @ " + String ((int) f0) + " Hz (fs / 50 non entier) : I", I, -23.0, 0.1, 0.1);
         }
-        // sinus 997 Hz à 0 dBFS (crête d'échantillon presque égale à la crête vraie)
+        // reprise après une pause : l'audio écouté transport arrêté n'entre pas dans la mesure
         {
-            double Ix, Lx, Sx, Mx; ignoreUnused (Ix, Lx, Sx, Mx);
-            LoudmixProcessor p; p.setPlayConfigDetails (2, 2, fs, B); p.prepareToPlay (fs, B);
-            AudioBuffer<float> x (2, B); int64 n0 = 0;
-            for (int k = 0; k < 40; ++k)
+            loudmix::Meter m; m.prepare (fs, 2);
+            double ph = 0;
+            auto play = [&] (double db, double secs, bool run)
             {
-                for (int i = 0; i < B; ++i) { const float v = (float) std::sin (2 * MathConstants<double>::pi * 997.0 * (double) (n0 + i) / fs); x.setSample (0, i, v); x.setSample (1, i, v); }
-                n0 += B; p.processBlock (x, midi);
-            }
-            check ("Sinus 997 Hz 0 dBFS : true peak", loudmix::gainToDb (p.tpMax[0].load()), 0.0, 0.2, 0.2);
+                const double g = Decibels::decibelsToGain (db);
+                for (int i = 0; i < (int) (secs * fs); ++i) { const double v = g * std::sin (ph); ph += 2 * MathConstants<double>::pi * 1000.0 / fs; m.process (v, v, run); }
+            };
+            play (-23.0, 10.0, true); play (-10.0, 5.0, false); play (-23.0, 10.0, true);
+            std::vector<float> sc;
+            check ("Pause a -10 dBFS entre deux passages a -23 : I", loudmix::Stats::integrated (m.blocksM.data(), m.nM.load()), -23.0, 0.05, 0.05);
+        }
+        // un canal muet : corrélation 0 (et non +-1)
+        {
+            LoudmixProcessor p; p.setPlayConfigDetails (2, 2, fs, B); p.prepareToPlay (fs, B);
+            AudioBuffer<float> x (2, B); x.clear();
+            for (int k = 0; k < 100; ++k) { for (int i = 0; i < B; ++i) x.setSample (0, i, (float) (0.3 * std::sin (0.07 * (k * B + i)))); p.processBlock (x, midi); x.clear (1, 0, B); }
+            check ("Canal droit muet : correlation", p.corr.load(), 0.0, 0.01, 0.01);
         }
         // le son ressort intact
         {
@@ -183,7 +203,15 @@ int main (int argc, char** argv)
                 for (int i = 0; i < B; ++i) { x.setSample (0, i, l[(size_t) (k * B + i)]); x.setSample (1, i, r[(size_t) (k * B + i)]); }
                 p.processBlock (x, midi);
             }
-            std::cout << "  CPU : " << String ((Time::getMillisecondCounterHiRes() - t0) / 20000.0 * 100.0, 2) << " % d'un coeur (48 kHz, stereo)\n";
+            std::cout << "  CPU (haute precision) : " << String ((Time::getMillisecondCounterHiRes() - t0) / 20000.0 * 100.0, 2) << " % d'un coeur (48 kHz, stereo)\n";
+            p.tpMode = 1;
+            const double t1 = Time::getMillisecondCounterHiRes();
+            for (int k = 0; k < blocks; ++k)
+            {
+                for (int i = 0; i < B; ++i) { x.setSample (0, i, l[(size_t) (k * B + i)]); x.setSample (1, i, r[(size_t) (k * B + i)]); }
+                p.processBlock (x, midi);
+            }
+            std::cout << "  CPU (ITU 4x)          : " << String ((Time::getMillisecondCounterHiRes() - t1) / 20000.0 * 100.0, 2) << " % d'un coeur (48 kHz, stereo)\n";
         }
         std::cout << (fails == 0 ? "TOUS LES TESTS SONT OK\n" : String (fails) + " ECHEC(S)\n");
     }

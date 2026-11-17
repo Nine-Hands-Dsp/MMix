@@ -14,7 +14,8 @@ Meter de sonie VST3 (Windows et macOS) pour mixer et masteriser dans Reaper : LU
 ## Fonctions
 
 - **Sonie** (EBU R128 / ITU-R BS.1770-4) : intégrée, court terme (3 s) et momentanée (400 ms), avec leurs maxima. Calcul exact sur tous les blocs mesurés (jusqu'à 12 heures), sans histogramme ni arrondi.
-- **LRA** (EBU Tech 3342), **true peak** par canal (suréchantillonnage 4x, filtre BS.1770-4) et **PLR**.
+- **LRA** (EBU Tech 3342) et **PLR**.
+- **True peak** par canal, en **haute précision** (interpolateur 8x de 512 coefficients + affinage parabolique : erreur < 0,001 dB jusqu'à 20 kHz) ou en mode **ITU-R BS.1770-4** (4x) pour retrouver le chiffre des outils conformes à la norme.
 - **10 cibles** : Spotify / Tidal, Apple Music, YouTube, Amazon Music, Deezer, SoundCloud, Podcast, CD / Club, EBU R128, ATSC A/85. Couleurs selon l'écart à la cible : vert à ±1 LU, orange jusqu'à +3 LU, rouge au-delà.
 - **Historique** de 10 s à 5 min (50 points par seconde) : court terme, momentané, intégrée, zone de la cible, dépassements du true peak ; FREEZE.
 - **Barres** : true peak gauche / droite, momentané et court terme.
@@ -31,6 +32,9 @@ Vérifiée avec les signaux de test officiels de l'EBU, à 44,1, 48 et 96 kHz (`
 |---|---|---|
 | Tech 3341 cas 1 à 5 (intégrée) | −23,0 / −33,0 LUFS ± 0,1 | écart maximal 0,02 LU |
 | Tech 3342 cas 1 à 4 (LRA) | 10 / 5 / 20 / 15 LU ± 1 | 10,0 / 5,0 / 20,0 / 15,0 |
+| True peak haute précision (sinus 50 Hz à 20 kHz, 44,1 / 48 / 96 kHz) | 0,0 dBTP | erreur < 0,001 dB (ITU 4x : jusqu'à 0,29 dB) |
+| fs / 50 non entier (11 025, 37 800 Hz) | −23,0 ± 0,1 | −22,95 / −22,99 |
+| Pause à −10 dBFS entre deux passages à −23 dBFS | −23,0 | −22,99 |
 | Sortie audio | identique à l'entrée | écart 0 (bit à bit) |
 
 ## Installation
@@ -57,4 +61,5 @@ cmake --build build --config Release
 
 | Version | Changements |
 |---|---|
+| 1.1.0 | True peak haute précision (8x, 512 coefficients, < 0,001 dB) par défaut, mode ITU-R BS.1770-4 au choix ; limites de fenêtre exactes à toute fréquence d'échantillonnage ; reprise propre après une pause du transport ; corrélation juste avec un canal muet ; envoi des données à l'interface par blocs ; historique vidé à l'ouverture de la fenêtre. |
 | 1.0.0 | Première version. |

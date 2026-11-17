@@ -64,12 +64,12 @@ public:
     {
         juce::AbstractFifo fifo { kFifoSize };
         std::vector<float> a = std::vector<float> ((size_t) kFifoSize, 0.0f), b = std::vector<float> ((size_t) kFifoSize, 0.0f);
-        void push (float x, float y);                            // un couple (mid / side, ou gauche / droite)
+        void pushBlock (const float* x, const float* y, int n);   // n couples (mid / side, ou gauche / droite)
         int  pull (float* dx, float* dy, int n);
     };
     Fifo specFifo, scopeFifo;
 
-    std::atomic<float> tpPeak[2], spPeak[2];                    // crêtes depuis la dernière lecture (linéaire)
+    std::atomic<float> tpPeak[2];                               // true peak depuis la dernière lecture (linéaire)
     std::atomic<float> momentary { -200.0f }, shortTerm { -200.0f }, maxM { -200.0f }, maxS { -200.0f };
     std::atomic<float> tpMax[2];                                // true peak maximal depuis la remise à zéro (linéaire)
     std::atomic<float> corr { 0.0f }, balanceDb { 0.0f }, sideDb { -100.0f };
@@ -86,6 +86,7 @@ public:
     std::atomic<int>  scaleIdx { 0 };         // cible +9 / -27, EBU +9, 0 à -60 LUFS
     std::atomic<int>  specMode { 0 };         // 0 mid + side, 1 mid
     std::atomic<bool> specHold { true };
+    std::atomic<int>  tpMode { 0 };           // 0 haute précision (8x, 512 coefficients), 1 ITU-R BS.1770-4 (4x)
 
     //------------------------------------------------------------------ MIDI Learn (aucun CC par défaut)
     static constexpr int kMaxParams = 16;
