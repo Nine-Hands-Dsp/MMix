@@ -166,6 +166,7 @@ private:
 
     // barre de cible / ligne d'état (même pastille)
     juce::String status;
+    juce::String lastStatusDrawn;      // texte affiché au dernier dessin (redessin quand il change)
     double statusTime = -10.0;
     float statusAlpha = 0.0f;
     juce::Rectangle<float> pill() const, pillPrev() const, pillNext() const, resetRect() const;
