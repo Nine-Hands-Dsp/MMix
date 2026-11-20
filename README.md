@@ -61,5 +61,6 @@ cmake --build build --config Release
 
 | Version | Changements |
 |---|---|
+| 1.1.1 | Menu Plugin size : sous-menu « Default size » pour choisir la taille d'ouverture des nouvelles fenêtres (60 / 75 / 100 %, commune à toutes les instances) ; ligne d'état sans scintillement (son opacité oscillait entre 100 et 89 % à chaque image) ; chiffres à chasse fixe, le texte ne bouge plus quand une valeur change. |
 | 1.1.0 | True peak haute précision (8x, 512 coefficients, < 0,001 dB) par défaut, mode ITU-R BS.1770-4 au choix ; limites de fenêtre exactes à toute fréquence d'échantillonnage ; reprise propre après une pause du transport ; corrélation juste avec un canal muet ; envoi des données à l'interface par blocs ; historique vidé à l'ouverture de la fenêtre. |
 | 1.0.0 | Première version. |
