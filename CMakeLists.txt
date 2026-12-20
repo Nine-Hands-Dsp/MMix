@@ -6,7 +6,7 @@ if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
 endif()
 
-project(LoudMix VERSION 1.1.2)
+project(LoudMix VERSION 1.1.3)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -20,7 +20,7 @@ juce_add_binary_data(LoudmixAssets SOURCES
   fonts/Poppins-Regular.ttf fonts/Poppins-Medium.ttf fonts/Poppins-Bold.ttf fonts/IBMPlexMono-SemiBold.ttf)
 
 juce_add_plugin(Loudmix
-  COMPANY_NAME "NINE HANDS | DSP"
+  COMPANY_NAME "Nine Hands DSP"
   PLUGIN_MANUFACTURER_CODE Wiga
   PLUGIN_CODE WgLd
   FORMATS VST3
