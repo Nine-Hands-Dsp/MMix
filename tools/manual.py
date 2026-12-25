@@ -35,7 +35,7 @@ k = src.width / 960.0                                  # repère de l'interface 
 
 # ---------- capture annotée ----------
 src = shot("loudmix_overview.png")
-marks = [(1, 352, 23), (2, 736, 23), (3, 906, 41), (4, 60, 140), (5, 553, 66), (6, 30, 330), (7, 940, 64), (8, 940, 120),
+marks = [(1, 352, 23), (2, 736, 23), (3, 906, 41), (4, 60, 140), (5, 590, 66), (6, 30, 330), (7, 940, 64), (8, 940, 120),
          (9, 940, 230), (10, 100, 378), (11, 300, 470), (12, 455, 378), (13, 607, 400), (14, 744, 420), (15, 940, 512)]
 ann = src.copy(); dr = ImageDraw.Draw(ann)
 fnt = ImageFont.truetype(os.path.join(FONTS, "Poppins-Bold.ttf"), 22)
@@ -54,6 +54,7 @@ readp = os.path.join(TMP, "read.png"); crop_u(src, (768, 47, 950, 357)).save(rea
 levp = os.path.join(TMP, "lev.png"); crop_u(src, (10, 365, 175, 530)).save(levp)
 specp = os.path.join(TMP, "spec.png"); crop_u(src, (183, 365, 585, 530)).save(specp)
 stp = os.path.join(TMP, "stereo.png"); crop_u(src, (593, 365, 950, 530)).save(stp)
+pfp = os.path.join(TMP, "platforms.png"); crop_u(shot("loudmix_platforms.png"), (10, 47, 760, 357)).save(pfp)
 
 # ---------- couverture : fenêtre détourée (coins arrondis) sur fond noir, reflet au sol, halo rouge très doux ----------
 cutw, cuth = src.size
@@ -112,9 +113,9 @@ def side(text_paras, image, iw):
 
 # ---------- 1. Présentation ----------
 f.append(P("1. Présentation", "h1"))
-f += [P("<b>LoudMix</b> est un meter de sonie pour le mixage et le mastering dans Reaper. Il mesure ce que mesurent les plateformes de streaming et la diffusion : sonie intégrée, court terme et momentanée en LUFS, plage de sonie (LRA), true peak et PLR, selon la norme <b>EBU R128 / ITU-R BS.1770-4</b>."),
+f += [P("<b>LoudMix</b> est un meter de sonie pour le mixage et le mastering dans Reaper. Il mesure ce que mesurent les plateformes de streaming et la diffusion : sonie intégrée, court terme et momentanée en LUFS, plage de sonie (LRA), true peak, PLR et PSR, selon la norme <b>EBU R128 / ITU-R BS.1770-5</b>."),
       P("Il ajoute ce qu'il faut pour mixer : un historique de la sonie comparé à la cible choisie, des barres de niveau, un analyseur de spectre (mid et side) et une section stéréo (vectorscope, corrélation, équilibre, compatibilité mono)."),
-      P("Son principe s'inspire des meters de référence du métier, dans le thème Graphite de la famille QMix, CompMix, PreMix et LMix. <b>Le son traverse LoudMix sans aucune modification</b>, à l'échantillon près : on peut le laisser en permanence sur une piste ou sur le master.")]
+      P("Il suit le « mode EBU » (EBU Tech 3341) et reprend le thème Graphite de la famille QMix, CompMix, PreMix et LMix. <b>Le son traverse LoudMix sans aucune modification</b>, à l'échantillon près : on peut le laisser en permanence sur une piste ou sur le master.")]
 
 # ---------- 2. Installation ----------
 f.append(P("2. Installation", "h1"))
@@ -131,14 +132,14 @@ f.append(P("3. Vue d'ensemble", "h1"))
 f.append(img(annotated, W)); f.append(Spacer(1, 3 * mm))
 ov = [["N°", "Élément", "Rôle"],
       ["1", "Barre de cible", "Flèches : cible précédente / suivante ; clic sur le nom : liste des cibles. Devient la ligne d'état pendant un réglage."],
-      ["2", "Norme et état", "EBU R128 · BS.1770-4, puis MEASURING (vert), PAUSED (transport arrêté) ou FROZEN (affichage figé)."],
+      ["2", "Norme et état", "EBU MODE · BS.1770-5 (ou TRUE PEAK 8X · NOT EBU MODE en haute précision), puis MEASURING (vert), PAUSED (transport arrêté) ou FROZEN (affichage figé)."],
       ["3", "RESET", "Remet toutes les mesures à zéro (section 10)."],
       ["4", "Historique", "Court terme (vert), momentané (gris), intégrée (blanc), cible en pointillés et zone de ±1 LU (section 5)."],
-      ["5", "Durée / FREEZE", "Historique sur 10 s, 30 s, 1 min ou 5 min ; FREEZE fige l'affichage."],
+      ["5", "Boutons de l'historique", "PLATFORMS : normalisation des plateformes (section 6) ; LU : valeurs par rapport à la cible ; 10 s à 5 min : durée affichée ; FREEZE fige l'affichage. À gauche : durée de la mesure."],
       ["6", "Légende", "Rappel de la cible et des couleurs ; traits rouges en haut : dépassements du true peak."],
       ["7", "INTEGRATED", "Sonie intégrée depuis la remise à zéro, colorée selon l'écart à la cible."],
       ["8", "Écart à la cible", "Écart en LU et règle de −6 à +6 LU autour de la cible."],
-      ["9", "Mesures", "SHORT-TERM et MOMENTARY (avec leur maximum), RANGE (LRA), TRUE PEAK (L et R), PLR. Un clic sur ce panneau remet tout à zéro."],
+      ["9", "Mesures", "SHORT-TERM et MOMENTARY (avec leur maximum), RANGE (LRA), TRUE PEAK (L et R), PLR et PSR. Un clic sur ce panneau remet tout à zéro."],
       ["10", "LEVELS", "True peak gauche / droite, momentané et court terme (section 7)."],
       ["11", "SPECTRUM", "Analyseur de spectre du mid et du side, maintien des crêtes (section 8)."],
       ["12", "M + S / MID / HOLD", "Affichage du mid et du side ou du mid seul ; HOLD : courbe de crêtes."],
@@ -156,13 +157,14 @@ f.append(table([["Mesure", "Définition"],
                 ["INTEGRATED", "Sonie de tout ce qui a été mesuré depuis la remise à zéro : moyenne des blocs de 400 ms (recouvrement 75 %), sans les blocs sous −70 LUFS ni ceux plus de 10 LU sous la moyenne (silences et passages très calmes). C'est la valeur que comparent les plateformes."],
                 ["SHORT-TERM", "Sonie sur les 3 dernières secondes ; MAX : maximum depuis la remise à zéro."],
                 ["MOMENTARY", "Sonie sur les 400 dernières millisecondes ; MAX : maximum depuis la remise à zéro."],
-                ["RANGE (LRA)", "Plage de sonie (EBU Tech 3342) : écart entre les passages forts et faibles (centiles 10 et 95 du court terme, sans les passages plus de 20 LU sous la moyenne). Pop / rock masterisé : 4 à 8 LU ; film, classique : 15 LU et plus."],
-                ["TRUE PEAK", "Crête maximale, y compris entre les échantillons, avec le détail L et R. Rouge si elle dépasse le true peak de la cible. Deux modes (clic droit &gt; True peak), voir ci-dessous."],
-                ["PLR", "True peak moins sonie intégrée : la marge dynamique. Plus elle est petite, plus le master est écrasé (souvent 8 à 12 dB pour un master moderne)."]],
+                ["RANGE (LRA)", "Plage de sonie (EBU Tech 3342) : écart entre les passages forts et faibles (centiles 10 et 95 du court terme, sans les passages plus de 20 LU sous la moyenne). Pop / rock masterisé : 4 à 8 LU ; film, classique : 15 LU et plus. Pendant la première minute, la valeur n'est pas encore stable : elle est grisée avec la mention STABILIZING."],
+                ["TRUE PEAK", "Crête maximale, y compris entre les échantillons, avec le détail L et R. Rouge si elle dépasse le true peak de la cible (ou −2 dBTP sur la cible Spotify quand le morceau dépasse −14 LUFS, comme le recommande la plateforme). Deux modes (clic droit &gt; True Peak), voir ci-dessous."],
+                ["PLR", "True peak moins sonie intégrée : la marge dynamique du morceau. Plus elle est petite, plus le master est écrasé (souvent 8 à 12 dB pour un master moderne)."],
+                ["PSR", "Sous le PLR : true peak des 3 dernières secondes moins le court terme. La même marge, mais en direct : elle montre les passages les plus compressés."]],
                [28 * mm, W - 28 * mm]))
 f.append(P("True peak : deux modes", "h2"))
-f += bullets(["<b>High precision</b> (par défaut) : interpolateur 8x de 512 coefficients avec affinage de la crête. Erreur inférieure à 0,001 dB de 50 Hz à 20 kHz, à 44,1, 48 et 96 kHz : c'est la vraie crête du signal analogique reconstruit.",
-              "<b>ITU-R BS.1770-4 (4x)</b> : le filtre officiel de la norme, celui de la plupart des outils de mesure. Il peut s'écarter de la vraie crête de ±0,3 dB selon la fréquence ; à choisir pour retrouver exactement le chiffre d'un autre meter conforme à la norme."])
+f += bullets(["<b>ITU-R BS.1770 (4x, EBU Mode)</b> (par défaut) : le filtre officiel de la norme, celui des outils de mesure et des plateformes. Il respecte toutes les tolérances de la norme EBU (cas 15 à 19) ; il peut sous-estimer la vraie crête d'environ 0,3 dB dans l'aigu.",
+              "<b>High Precision (8x, &lt; 0.001 dB)</b> : interpolateur 8x de 512 coefficients avec affinage de la crête. En régime établi, erreur inférieure à 0,001 dB de 50 Hz à 20 kHz (44,1, 48 et 96 kHz) : c'est la vraie crête du signal reconstruit, y compris la petite oscillation qui suit une attaque brusque. Comme cette oscillation le fait sortir de la tolérance de la norme, l'en-tête affiche alors NOT EBU MODE."])
 f.append(P("Couleurs", "h2"))
 f += bullets(["<b>Vert</b> : à ±1 LU de la cible.", "<b>Orange</b> : 1 à 3 LU au-dessus de la cible.", "<b>Rouge</b> : plus de 3 LU au-dessus.", "<b>Blanc</b> : en dessous de la cible."])
 f.append(P("Les couleurs s'appliquent à INTEGRATED, à l'écart à la cible et à SHORT-TERM. Les valeurs « −.− » signifient que la mesure n'a pas encore assez de signal (400 ms pour le momentané, 3 s pour le court terme).", "small"))
@@ -172,6 +174,9 @@ f.append(KeepTogether([P("Précision vérifiée", "h2"), P("La sonie intégrée 
                 ["Tech 3341 cas 3 : −36 / −23 / −36 dBFS", "−23,0 ± 0,1", "−23,01"],
                 ["Tech 3341 cas 4 : −72 / −36 / −23 / −36 / −72 dBFS", "−23,0 ± 0,1", "−23,01"],
                 ["Tech 3341 cas 5 : −26 / −20 / −26 dBFS", "−23,0 ± 0,1", "−22,98"],
+                ["Tech 3341 cas 9 et 12 : court terme / momentané constants", "−23,0 ± 0,1", "−22,99 / −22,96"],
+                ["Tech 3341 cas 10, 11, 13, 14 : maxima court terme et momentané", "écart ≤ 0,1", "écart maximal 0,007"],
+                ["Tech 3341 cas 15 à 19 : true peak (mode ITU)", "−6,0 / +3,0 (+0,2 / −0,4)", "−5,81 à −5,96 / +3,07"],
                 ["Tech 3342 LRA cas 1 à 4", "10 / 5 / 20 / 15 LU ± 1", "10,0 / 5,0 / 20,0 / 15,0"],
                 ["True peak haute précision : sinus de 50 Hz à 20 kHz, phases au hasard", "0,0 dBTP", "erreur &lt; 0,001 dB"],
                 ["Fréquences dont fs / 50 n'est pas entier (11 025, 37 800 Hz)", "−23,0 ± 0,1", "−22,95 / −22,99"],
@@ -185,15 +190,19 @@ f.append(img(histp, W)); f.append(Spacer(1, 2 * mm))
 f += bullets(["<b>Court terme</b> (vert, avec halo) : la courbe à suivre pendant le mix.",
               "<b>Momentané</b> (gris) : les variations rapides, coup par coup.",
               "<b>Intégrée</b> (blanc) : la valeur intégrée au fil du temps ; elle se stabilise à mesure que le morceau avance.",
-              "<b>Cible</b> : pointillés verts et zone de ±1 LU. Échelle de droite en LUFS ; la valeur de la cible y est en vert.",
+              "<b>Cible</b> : pointillés verts et zone de ±1 LU. Échelle de droite en LUFS (ou en LU, 0 = cible, avec le bouton LU) ; la valeur de la cible y est en vert.",
               "<b>Traits rouges</b> en haut : instants où le true peak dépasse celui de la cible.",
               "<b>Zones assombries</b> : moments où la mesure était en pause (transport arrêté, section 10).",
-              "50 points par seconde. Durée : 10 s, 30 s, 1 min ou 5 min (boutons ou clic droit &gt; <b>History length</b>). <b>FREEZE</b> fige l'historique, le spectre et le vectorscope ; les mesures continuent."])
-f.append(P("Échelle (clic droit &gt; Display range)", "h2"))
+              "50 points par seconde. Durée : 10 s, 30 s, 1 min ou 5 min (boutons ou clic droit &gt; <b>History Length</b>). <b>FREEZE</b> fige l'historique, le spectre et le vectorscope ; les mesures continuent.",
+              "À gauche du titre : <b>durée de la mesure</b> depuis la dernière remise à zéro (le temps en pause ne compte pas)."])
+f.append(P("Unités : LUFS ou LU", "h2"))
+f.append(P("Le bouton <b>LU</b> (ou clic droit &gt; <b>Units</b>) affiche les sonies par rapport à la cible : 0 LU = cible, +2 LU = 2 dB trop fort. C'est la lecture recommandée par la norme EBU, la plus parlante en mixage. Le true peak reste en dBTP."))
+f.append(P("Échelle (clic droit &gt; Display Range)", "h2"))
 f.append(table([["Choix", "Échelle"],
-                ["Target +9 / -27 LU (par défaut)", "de 9 LU au-dessus à 27 LU sous la cible, graduée tous les 3 LU"],
-                ["EBU +9", "de 9 LU au-dessus à 18 LU sous la cible : plus de détail autour de la cible"],
-                ["0 to -60 LUFS", "échelle fixe de 0 à −60 LUFS, graduée tous les 6 LU"]],
+                ["EBU +9", "de 9 LU au-dessus à 18 LU sous la cible (échelle de la norme EBU) : plus de détail autour de la cible"],
+                ["EBU +18", "de 18 LU au-dessus à 36 LU sous la cible (échelle de la norme EBU) : pour les contenus très dynamiques"],
+                ["Wide (par défaut)", "de 9 LU au-dessus à 27 LU sous la cible, graduée tous les 3 LU"],
+                ["0 To -60 LUFS", "échelle fixe de 0 à −60 LUFS"]],
                [56 * mm, W - 56 * mm]))
 
 # ---------- 6. Cibles ----------
@@ -205,6 +214,13 @@ f.append(KeepTogether(table([["Cible", "Sonie", "True peak"],
                 ["Podcast", "−16 LUFS", "−1 dBTP"], ["CD / Club", "−9 LUFS", "−0,3 dBTP"], ["EBU R128 (diffusion)", "−23 LUFS", "−1 dBTP"], ["ATSC A/85", "−24 LKFS", "−2 dBTP"]],
                [60 * mm, 40 * mm, 40 * mm])))
 f.append(P("Les plateformes baissent les morceaux plus forts que leur cible : dépasser la cible ne rend pas le morceau plus fort à l'écoute, il perd seulement de la dynamique.", "small"))
+f.append(CondPageBreak(110 * mm))
+f.append(P("Normalisation des plateformes (PLATFORMS)", "h2"))
+f.append(img(pfp, W)); f.append(Spacer(1, 2 * mm))
+f += bullets(["Le bouton <b>PLATFORMS</b> (ou clic droit &gt; <b>Platform Normalization</b>) remplace l'historique par un tableau : pour chaque plateforme, sa cible, le <b>gain appliqué à la lecture</b> de votre morceau, la <b>crête après normalisation</b> et le résultat.",
+              "Spotify et Apple Music remontent les morceaux trop faibles, mais sans dépasser −1 dBTP : le tableau indique alors « Limited By Peaks ». YouTube, Tidal, Amazon Music, Deezer et SoundCloud ne font que baisser. Spotify Loud (−11 LUFS) remonte avec un limiteur.",
+              "Crête après normalisation en <b>rouge</b> : risque de distorsion après encodage (au-dessus de −1 dBTP, ou −2 dBTP sur Spotify pour un morceau plus fort que −14 LUFS).",
+              "C'est une estimation d'après les règles publiées ou observées de chaque plateforme, calculée sur l'intégrée et le true peak mesurés depuis la remise à zéro."])
 
 # ---------- 7. Niveaux ----------
 f.append(CondPageBreak(60 * mm))
@@ -232,25 +248,27 @@ f += bullets(["<b>Vectorscope</b> : chaque point est un échantillon tourné de 
 
 # ---------- 10. Transport ----------
 f.append(P("10. Remise à zéro et transport", "h1"))
-f += bullets(["<b>RESET</b> (bouton rond en haut à droite, clic sur le panneau des mesures ou clic droit &gt; <b>Reset meters</b>) : remet à zéro l'intégrée, le LRA, les maxima, le true peak, l'historique et les crêtes du spectre.",
-              "<b>Pause when transport stopped</b> (clic droit, allumé par défaut) : quand la lecture de Reaper est arrêtée, l'intégrée, le LRA, les maxima et le true peak ne bougent plus ; le momentané, le court terme et les barres restent en direct (pratique en monitoring). Les zones en pause sont assombries dans l'historique et l'en-tête affiche PAUSED. À la reprise, les fenêtres de mesure repartent de zéro : rien de ce qui a été écouté transport arrêté n'entre dans l'intégrée.",
-              "<b>Reset on playback start</b> (clic droit, coupé par défaut) : remet tout à zéro à chaque lancement de la lecture. Pratique pour mesurer un morceau entier à chaque passage.",
-              "Pour mesurer un morceau : RESET, lancez la lecture depuis le début et laissez jouer jusqu'à la fin. L'intégrée finale est la valeur à comparer à la cible."])
+f += bullets([
+              "<b>RESET</b> (bouton rond en haut à droite, clic sur le panneau des mesures ou clic droit &gt; <b>Reset Meters</b>) : remet à zéro l'intégrée, le LRA, les maxima, le true peak, la durée, l'historique et les crêtes du spectre.",
+              "<b>Pause When Transport Stopped</b> (clic droit, allumé par défaut) : quand la lecture de Reaper est arrêtée, l'intégrée, le LRA, les maxima et le true peak ne bougent plus ; le momentané, le court terme et les barres restent en direct (pratique en monitoring). Les zones en pause sont assombries dans l'historique et l'en-tête affiche PAUSED. À la reprise, les fenêtres de mesure repartent de zéro : rien de ce qui a été écouté transport arrêté n'entre dans l'intégrée.",
+              "<b>Reset On Playback Start</b> (clic droit, coupé par défaut) : remet tout à zéro à chaque lancement de la lecture. Pratique pour mesurer un morceau entier à chaque passage.",
+              "Pour mesurer un morceau : RESET, lancez la lecture depuis le début et laissez jouer jusqu'à la fin. L'intégrée finale est la valeur à comparer à la cible.",
+              "<b>Copy Measurements</b> (clic droit) : copie dans le presse-papiers la durée, la cible, l'intégrée, le LRA, le true peak, le PLR et les maxima, prêts à coller dans un mail ou une note."])
 
 # ---------- 11. MIDI ----------
 f.append(P("11. MIDI et automation", "h1"))
 f += bullets(["Paramètres automatisables : <b>Target</b>, <b>Freeze</b>, <b>Reset</b> (bouton momentané), <b>Pause When Stopped</b>, <b>Reset On Play</b>.",
               "<b>MIDI Learn</b> : clic droit sur la barre de cible, le bouton RESET ou FREEZE &gt; <b>MIDI Learn</b>, ou clic droit &gt; MIDI &gt; MIDI Learn: …, puis appuyez sur le footswitch ou bougez le contrôleur. Exemple : un footswitch de la Chocolate Plus sur Reset pour relancer la mesure sans toucher la souris.",
-              "Aucun CC n'est assigné par défaut. <b>Clear MIDI</b> retire une assignation, <b>Clear all MIDI</b> les retire toutes. Les assignations sont sauvegardées avec le projet."])
+              "Aucun CC n'est assigné par défaut. <b>Clear MIDI</b> retire une assignation, <b>Clear All MIDI</b> les retire toutes. Les assignations sont sauvegardées avec le projet."])
 
 # ---------- 12. Fenêtre ----------
 f.append(P("12. Fenêtre et ligne d'état", "h1"))
-wt = Table([[[P("La fenêtre s'ouvre à la taille par défaut (<b>60 %</b>) et ne peut pas être réduite en dessous. Clic droit &gt; <b>Plugin size</b> : 60 %, 75 % ou 100 % (enregistré avec le projet) ; le coin en bas à droite agrandit jusqu'à 150 % en gardant les proportions. Clic droit &gt; <b>Glow intensity</b> : 25, 50, 75 ou 100 % pour l'intensité des halos."),
-              P("La <b>barre de cible</b> et la <b>ligne d'état</b> partagent la même pastille : dès qu'un réglage change (souris, automation, MIDI), la ligne d'état prend sa place, puis s'efface 2,5 s après. Un clic sur la pastille fait revenir la barre de cible tout de suite.")],
+wt = Table([[[P("La fenêtre s'ouvre à la taille par défaut (<b>60 %</b>) et ne peut pas être réduite en dessous. Clic droit &gt; <b>Plugin Size</b> : 60 %, 75 % ou 100 % pour cette fenêtre, ou <b>Default Size</b> pour toutes les nouvelles fenêtres ; le coin en bas à droite agrandit jusqu'à 150 % en gardant les proportions. Clic droit &gt; <b>Glow Intensity</b> : 25, 50, 75 ou 100 % pour l'intensité des halos."),
+              P("La <b>barre de cible</b> et la <b>ligne d'état</b> partagent la même pastille : dès qu'un réglage change (souris, automation, MIDI), la ligne d'état prend aussitôt sa place (les deux textes ne se mélangent jamais), puis s'efface 2,5 s après. Un clic sur la pastille fait revenir la barre de cible tout de suite.")],
              [img(bars, 66 * mm), P("Au repos (barre de cible) et pendant un réglage (ligne d'état).", "small")]]], colWidths=[W - 70 * mm, 70 * mm])
 wt.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
 f.append(wt)
-f.append(P("Le clic droit sur le fond de la fenêtre ouvre le menu principal : Loudness target, Reset meters, Freeze display, Pause when transport stopped, Reset on playback start, True peak, Display range, History length, Analyzer, MIDI, Plugin size, Glow intensity.", "small"))
+f.append(P("Le clic droit sur le fond de la fenêtre ouvre le menu principal : Loudness Target, Reset Meters, Freeze Display, Pause When Transport Stopped, Reset On Playback Start, Platform Normalization, Copy Measurements, Units, True Peak, Display Range, History Length, Analyzer, MIDI, Plugin Size, Glow Intensity.", "small"))
 
 # ---------- 13. Conseils ----------
 f.append(P("13. Conseils d'utilisation", "h1"))
@@ -258,20 +276,23 @@ f += bullets(["Pendant le mix, gardez LoudMix sur le master et surveillez surtou
               "Au mastering, mettez LoudMix <b>après LMix</b> : il mesure exactement ce qui sortira. Réglez le gain de LMix jusqu'à ce que l'intégrée soit verte et que le true peak reste sous −1 dBTP.",
               "Un LRA sous 4 LU et un PLR sous 8 dB indiquent un master très compressé. En metal 7 ou 8 cordes, des valeurs plus basses sont courantes, mais vérifiez que les refrains ressortent encore.",
               "Vérifiez la <b>corrélation</b> et le <b>side</b> dans le grave : une basse ou une grosse caisse doit rester au centre (side faible sous 120 Hz).",
+              "Avant d'exporter, ouvrez <b>PLATFORMS</b> : si toutes les lignes affichent « Turned Down » de plusieurs dB, le master est plus fort que nécessaire et perd de la dynamique pour rien.",
               "Pour comparer avec un morceau de référence, importez-le sur une piste, passez-le en solo et faites RESET : même cible, même mesure."])
 
 # ---------- 14. Caractéristiques ----------
 f.append(KeepTogether([P("14. Caractéristiques techniques", "h1"), table([
     ["Format", "VST3 (Windows 64 bits, macOS universel), mono ou stéréo, aucune latence"],
     ["Son", "inchangé, à l'échantillon près"],
-    ["Sonie", "EBU R128 / ITU-R BS.1770-4 : filtre K, momentanée (400 ms), court terme (3 s), intégrée (blocs de 400 ms, recouvrement 75 %, seuils −70 LUFS et −10 LU), calcul exact jusqu'à 12 heures ; vérifiée avec les signaux EBU Tech 3341"],
+    ["Sonie", "EBU R128 / ITU-R BS.1770-5 : filtre K, momentanée (400 ms), court terme (3 s), intégrée (blocs de 400 ms, recouvrement 75 %, seuils −70 LUFS et −10 LU), calcul exact jusqu'à 12 heures ; vérifiée avec les signaux EBU Tech 3341"],
     ["LRA", "EBU Tech 3342 : court terme toutes les 100 ms, seuils −70 LUFS et −20 LU, centiles 10 et 95"],
-    ["True peak", "par canal ; haute précision : polyphase 8x de 512 coefficients (sinc + Kaiser) et affinage parabolique, erreur &lt; 0,001 dB jusqu'à 20 kHz ; ou ITU-R BS.1770-4 annexe 2 (4x, 48 coefficients)"],
+    ["True peak", "par canal ; ITU-R BS.1770 annexe 2 (4x, 48 coefficients, par défaut, mode EBU) ou haute précision (polyphase 8x de 512 coefficients et affinage parabolique, erreur &lt; 0,001 dB jusqu'à 20 kHz en régime établi)"],
     ["Historique", "50 points par seconde, 10 s à 5 min, 3 échelles"],
     ["Spectre", "FFT 8 192 points, Blackman-Harris, mid et side, pente 4,5 dB/oct, maintien des crêtes"],
     ["Stéréo", "vectorscope à zoom automatique, corrélation, équilibre et side / mid sur 300 ms"],
     ["Cibles", "10 cibles (Spotify, Apple Music, YouTube, Amazon, Deezer, SoundCloud, Podcast, CD / Club, EBU R128, ATSC A/85)"],
-    ["Charge processeur", "environ 1,4 % d'un cœur en haute précision, 0,2 % en mode ITU (48 kHz, stéréo, mesure indicative)"],
+    ["Charge processeur", "environ 0,2 % d'un cœur en mode ITU, 1,2 % en haute précision (48 kHz, stéréo, mesure indicative)"],
+    ["Mesure", "momentané et court terme recalculés toutes les 5 ms (maxima exacts), 50 points d'historique par seconde, intégrée et LRA calculées jusqu'à 12 heures"],
+    ["Unités et échelles", "LUFS ou LU (0 = cible) ; échelles EBU +9, EBU +18, large et 0 à −60 LUFS"],
     ["MIDI", "MIDI Learn sur Target, Freeze, Reset, Pause When Stopped, Reset On Play ; aucun CC par défaut"],
     ["Fenêtre", "60 / 75 / 100 %, jusqu'à 150 %, jamais sous 60 % ; anti-gel sous Windows"]],
     [30 * mm, W - 30 * mm], header=False)]))

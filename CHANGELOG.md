@@ -1,5 +1,21 @@
 # LoudMix - historique des modifications
 
+## 1.2.0 (25 déc. 2026)
+- Maximums momentané et court terme exacts, même sur des sons très courts (ils pouvaient être sous-estimés de plus de 0,5 dB).
+- True peak conforme à la norme EBU par défaut ; le mode haute précision reste au choix (clic droit > True Peak) et l'en-tête indique quand on sort du mode EBU.
+- Unité LU (0 LU = cible) en plus des LUFS : bouton LU au-dessus de l'historique ou clic droit > Units.
+- Nouvelle échelle EBU +18 (clic droit > Display Range).
+- Nouveau tableau PLATFORMS : gain appliqué à la lecture par les principales plateformes de streaming, crête après normalisation et résultat pour chacune.
+- PSR (marge dynamique des 3 dernières secondes) affiché sous le PLR.
+- Durée de la mesure affichée au-dessus de l'historique.
+- LRA indiqué « Stabilizing » pendant la première minute de mesure.
+- True peak en rouge dès -2 dBTP quand le morceau est plus fort que la cible de streaming qui le recommande.
+- Clic droit > Copy Measurements : copie toutes les mesures dans le presse-papiers.
+- Ligne d'état : elle remplace aussitôt le nom de la cible, sans fondu croisé.
+- Barres de niveau sans à-coups entre deux paquets audio de REAPER.
+- Interface sans cadres autour des boutons et des zones ; menus avec une majuscule à chaque mot.
+- Interface plus légère pour le processeur (vectorscope et panneau des valeurs redessinés seulement quand ils changent).
+
 ## 1.1.3 (20 déc. 2026)
 - Nom de fabricant « Nine Hands DSP » au lieu de « NINE HANDS | DSP » : REAPER range désormais le plugin dans le dossier « Nine Hands DSP » (il coupait l'ancien nom au « | » et affichait « NINE HANDS »). Les projets existants retrouvent le plugin normalement.
 

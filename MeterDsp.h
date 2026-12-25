@@ -15,8 +15,8 @@
 //  True peak : haute précision (par défaut) : interpolateur polyphase 8x de 512 coefficients (sinc + Kaiser)
 //            avec affinage parabolique, erreur < 0,001 dB jusqu'à 20 kHz ; ou mode ITU (BS.1770-4 annexe 2,
 //            4x, filtre officiel à 48 coefficients) pour retrouver exactement les outils conformes à la norme.
-//  Affichage : momentané et court terme recalculés toutes les 20 ms (50 points par seconde),
-//            les blocs qui servent au calcul restent exactement ceux de la norme (pas de 100 ms).
+//  Mesure  : momentané et court terme recalculés toutes les 5 ms (maxima exacts, cas 13 / 14 de Tech 3341),
+//            50 points d'affichage par seconde ; les blocs du calcul restent ceux de la norme (pas de 100 ms).
 //==============================================================================
 namespace loudmix
 {
@@ -155,6 +155,9 @@ namespace loudmix
     public:
         static constexpr int kMaxBlocks = 12 * 3600 * 10;          // 12 heures de blocs (pas de 100 ms)
         static constexpr int kSubPerSec = 50;                       // points d'affichage par seconde (20 ms)
+        static constexpr int kStepsPerSec = 200;                    // pas de mesure par seconde (5 ms)
+        static constexpr int kStepsM = 80;                          // 400 ms
+        static constexpr int kStepsPerBlock = 20;                   // 100 ms (blocs de la norme)
 
         Meter() : blocksM ((size_t) kMaxBlocks, 0.0f), blocksS ((size_t) kMaxBlocks, 0.0f) {}
 
@@ -186,7 +189,7 @@ namespace loudmix
         {
             restartWindows();
             nM.store (0, std::memory_order_release); nS.store (0, std::memory_order_release);
-            momentary = shortTerm = -200; maxM = maxS = -200;
+            momentary = shortTerm = -200; maxM = maxS = -200; runSamples = 0;
             tpMax[0] = tpMax[1] = 0;
         }
 
@@ -232,41 +235,48 @@ namespace loudmix
             }
             tpPos = (tpPos + 1) & 15;
             acc += e; ++cnt; ++sampleIdx;
+            if (running) ++runSamples;
             if (sampleIdx < nextBoundary) return false;
 
-            // nouveau pas de 20 ms (limites exactes, même si fs / 50 n'est pas entier)
+            // nouveau pas de 5 ms (limites exactes, même si fs / 200 n'est pas entier)
             ++subIdx;
-            nextBoundary = (int64_t) std::llround ((double) (subIdx + 1) * fs / kSubPerSec);
+            nextBoundary = (int64_t) std::llround ((double) (subIdx + 1) * fs / kStepsPerSec);
             ringE[ringPos] = acc; ringN[ringPos] = cnt; ringPos = (ringPos + 1) % kRing; filled = std::min (kRing, filled + 1);
             acc = 0; cnt = 0;
             double eM = 0, eS = 0; int64_t nMw = 0, nSw = 0;
             for (int i = 0; i < kRing; ++i)
             {
                 const int r = (ringPos - 1 - i + kRing) % kRing;
-                if (i < 20) { eM += ringE[r]; nMw += ringN[r]; }
+                if (i < kStepsM) { eM += ringE[r]; nMw += ringN[r]; }
                 eS += ringE[r]; nSw += ringN[r];
             }
             const double m = nMw > 0 ? eM / (double) nMw : 0.0;             // 400 ms
             const double sS = nSw > 0 ? eS / (double) nSw : 0.0;            // 3 s
-            momentary = filled >= 20 ? lufsOf (m) : -200;
+            momentary = filled >= kStepsM ? lufsOf (m) : -200;
             shortTerm = filled >= kRing ? lufsOf (sS) : -200;
-            phase5 = (phase5 + 1) % 5;
-            if (running && phase5 == 0)                            // blocs de la norme : pas de 100 ms
+            // maxima momentané et court terme : fenêtre glissante relevée toutes les 5 ms
+            // (un relevé toutes les 100 ms pouvait manquer un son court de plus de 0,5 dB)
+            if (running)
             {
-                if (filled >= 20)
+                if (filled >= kStepsM) maxM = std::max (maxM, momentary);
+                if (filled >= kRing)   maxS = std::max (maxS, shortTerm);
+            }
+            step20 = (step20 + 1) % kStepsPerBlock;
+            if (running && step20 == 0)                            // blocs de la norme : pas de 100 ms
+            {
+                if (filled >= kStepsM)
                 {
                     const int k = nM.load (std::memory_order_relaxed);
                     if (k < kMaxBlocks) { blocksM[(size_t) k] = (float) m; nM.store (k + 1, std::memory_order_release); }
-                    maxM = std::max (maxM, momentary);
                 }
                 if (filled >= kRing)
                 {
                     const int k = nS.load (std::memory_order_relaxed);
                     if (k < kMaxBlocks) { blocksS[(size_t) k] = (float) sS; nS.store (k + 1, std::memory_order_release); }
-                    maxS = std::max (maxS, shortTerm);
                 }
             }
-            return true;
+            step4 = (step4 + 1) % (kStepsPerSec / kSubPerSec);
+            return step4 == 0;                                      // un point d'affichage toutes les 20 ms
         }
 
         void setHighPrecision (bool on) { if (on != hqMode) { hqMode = on; for (auto& h : hq) h.reset(); } }
@@ -281,21 +291,22 @@ namespace loudmix
         std::atomic<int> nM { 0 }, nS { 0 };
         double momentary = -200, shortTerm = -200, maxM = -200, maxS = -200;
         double tpMax[2] {};
+        int64_t runSamples = 0;                                     // durée mesurée (échantillons) depuis la remise à zéro
         int numCh = 2;
 
     private:
-        static constexpr int kRing = 150;                           // 3 s de pas de 20 ms
+        static constexpr int kRing = 600;                           // 3 s de pas de 5 ms
         void restartWindows()
         {
             for (auto& v : ringE) v = 0;
             for (auto& v : ringN) v = 0;
-            ringPos = 0; filled = 0; acc = 0; cnt = 0; phase5 = 0;
-            sampleIdx = 0; subIdx = 0; nextBoundary = (int64_t) std::llround (fs / kSubPerSec);
+            ringPos = 0; filled = 0; acc = 0; cnt = 0; step20 = 0; step4 = 0;
+            sampleIdx = 0; subIdx = 0; nextBoundary = (int64_t) std::llround (fs / kStepsPerSec);
         }
         double fs = 48000, b1[3] {}, a1[2] {}, b2[3] {}, a2[2] {}, z[2][4] {};
         double ringE[kRing] {}; int64_t ringN[kRing] {};
-        double acc = 0; int64_t cnt = 0, sampleIdx = 0, subIdx = 0, nextBoundary = 960;
-        int ringPos = 0, filled = 0, phase5 = 0;
+        double acc = 0; int64_t cnt = 0, sampleIdx = 0, subIdx = 0, nextBoundary = 240;
+        int ringPos = 0, filled = 0, step20 = 0, step4 = 0;
         bool wasRunning = true, hqMode = true;
         double hqFloor = 0.8;
         HqTruePeak hq[2];

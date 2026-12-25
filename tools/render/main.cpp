@@ -83,6 +83,27 @@ static void runSegments (const std::vector<Seg>& segs, double fs, double& I, dou
     S = p.shortTerm.load(); M = p.momentary.load();
 }
 
+
+// moteur seul, échantillon par échantillon : segments de sinus 1 kHz stéréo (db <= -199 = silence)
+// onPoint (t, meter) est appelé à chaque nouveau point d'affichage
+template <typename F>
+static void runMeter (loudmix::Meter& m, const std::vector<Seg>& segs, double fs, F onPoint, double freq = 1000.0)
+{
+    double ph = 0, t = 0;
+    for (auto& sg : segs)
+    {
+        const int64 n = (int64) std::llround (sg.secs * fs);
+        const double g = sg.db <= -199.0 ? 0.0 : Decibels::decibelsToGain (sg.db);
+        for (int64 i = 0; i < n; ++i)
+        {
+            const double v = g * std::sin (ph);
+            ph += 2 * MathConstants<double>::pi * freq / fs; if (ph > 2 * MathConstants<double>::pi) ph -= 2 * MathConstants<double>::pi;
+            t += 1.0 / fs;
+            if (m.process (v, v, true)) onPoint (t, m);
+        }
+    }
+}
+
 static int fails = 0;
 static void check (const String& name, double v, double want, double tolLo, double tolHi)
 {
@@ -125,6 +146,68 @@ int main (int argc, char** argv)
         runSegments ({ { -26, 20 }, { -20, 20.1 }, { -26, 20 } }, fs, I, L, S, M);                       check ("Cas 5 : -26 / -20 / -26 dBFS : I", I, -23.0, 0.1, 0.1);
         runSegments ({ { -23.0, 20.0 } }, fs, I, L, S, M, 1000.0, true);  check ("Mono : sinus -23 dBFS sur une voie : I (BS.1770 : -26)", I, -26.0, 0.1, 0.1);
 
+
+        std::cout << "== EBU Tech 3341 : comportement (cas 9 a 14) ==\n";
+        {   // cas 9 : 5 x (1,34 s a -20, 1,66 s a -30) : court terme constant a -23 apres 3 s
+            loudmix::Meter m; m.prepare (fs, 2);
+            std::vector<Seg> sg; for (int k = 0; k < 5; ++k) { sg.push_back ({ -20, 1.34 }); sg.push_back ({ -30, 1.66 }); }
+            double lo = 1e9, hi = -1e9;
+            runMeter (m, sg, fs, [&] (double t, loudmix::Meter& mm) { if (t > 3.02) { lo = jmin (lo, mm.shortTerm); hi = jmax (hi, mm.shortTerm); } });
+            check ("Cas 9 : court terme (minimum apres 3 s)", lo, -23.0, 0.1, 0.1);
+            check ("Cas 9 : court terme (maximum apres 3 s)", hi, -23.0, 0.1, 0.1);
+        }
+        {   // cas 12 : 25 x (0,18 s a -20, 0,22 s a -30) : momentane constant a -23 apres 1 s
+            loudmix::Meter m; m.prepare (fs, 2);
+            std::vector<Seg> sg; for (int k = 0; k < 25; ++k) { sg.push_back ({ -20, 0.18 }); sg.push_back ({ -30, 0.22 }); }
+            double lo = 1e9, hi = -1e9;
+            runMeter (m, sg, fs, [&] (double t, loudmix::Meter& mm) { if (t > 1.02) { lo = jmin (lo, mm.momentary); hi = jmax (hi, mm.momentary); } });
+            check ("Cas 12 : momentane (minimum apres 1 s)", lo, -23.0, 0.1, 0.1);
+            check ("Cas 12 : momentane (maximum apres 1 s)", hi, -23.0, 0.1, 0.1);
+        }
+        {   // cas 10 et 13 : sons de 3 s / 400 ms a -23 apres un silence qui s'allonge : maximum court terme / momentane
+            double wS = 0, wM = 0;
+            for (int k = 0; k < 20; ++k)
+            {
+                loudmix::Meter a; a.prepare (fs, 2);
+                runMeter (a, { { -200, 0.5 + 0.15 * k }, { -23, 3.0 }, { -200, 1.0 } }, fs, [] (double, loudmix::Meter&) {});
+                wS = jmax (wS, std::abs (a.maxS + 23.0));
+                loudmix::Meter b; b.prepare (fs, 2);
+                runMeter (b, { { -200, 0.5 + 0.02 * k }, { -23, 0.4 }, { -200, 1.0 } }, fs, [] (double, loudmix::Meter&) {});
+                wM = jmax (wM, std::abs (b.maxM + 23.0));
+            }
+            check ("Cas 10 : maximum court terme, 20 decalages (ecart max)", wS, 0.0, 0.0, 0.1);
+            check ("Cas 13 : maximum momentane, 20 decalages (ecart max)", wM, 0.0, 0.0, 0.1);
+        }
+        {   // cas 11 et 14 : 20 sons de -38 a -19 dBFS separes de silences qui raccourcissent : maxima successifs
+            loudmix::Meter a; a.prepare (fs, 2); loudmix::Meter b; b.prepare (fs, 2);
+            double wS = 0, wM = 0;
+            for (int k = 0; k < 20; ++k)
+            {
+                runMeter (a, { { -200, 3.0 - 0.15 * k }, { -38.0 + k, 3.0 } }, fs, [] (double, loudmix::Meter&) {});
+                runMeter (a, { { -200, 0.05 } }, fs, [] (double, loudmix::Meter&) {});
+                wS = jmax (wS, std::abs (a.maxS - (-38.0 + k)));
+                runMeter (b, { { -200, 1.0 - 0.02 * k }, { -38.0 + k, 0.4 } }, fs, [] (double, loudmix::Meter&) {});
+                runMeter (b, { { -200, 0.05 } }, fs, [] (double, loudmix::Meter&) {});
+                wM = jmax (wM, std::abs (b.maxM - (-38.0 + k)));
+            }
+            check ("Cas 11 : maxima court terme de -38 a -19 (ecart max)", wS, 0.0, 0.0, 0.1);
+            check ("Cas 14 : maxima momentane de -38 a -19 (ecart max)", wM, 0.0, 0.0, 0.1);
+        }
+        std::cout << "== EBU Tech 3341 : true peak (cas 15 a 19) ==\n";
+        for (int mode = 0; mode < 2; ++mode)
+        {
+            struct T { double div, amp, ph, want; const char* nm; };
+            const T tt[] = { { 4, 0.5, 0.0, -6.0, "15 : fs/4, 0,5 FS" }, { 4, 0.5, 0.25, -6.0, "16 : fs/4, 0,5 FS, phase 45" },
+                             { 6, 0.5, 0.0, -6.0, "17 : fs/6, 0,5 FS" }, { 8, 0.5, 0.0, -6.0, "18 : fs/8, 0,5 FS" }, { 4, 1.41, 0.25, 3.0, "19 : fs/4, 1,41 FS" } };
+            for (auto& t : tt)
+            {
+                loudmix::Meter m; m.prepare (fs, 2); m.setHighPrecision (mode == 0);
+                for (int i = 0; i < 48000; ++i) { const double v = t.amp * std::sin (2 * MathConstants<double>::pi * (i / t.div + t.ph / 2.0)); m.process (v, v, true); }
+                const double v = loudmix::gainToDb (m.tpMax[0]);
+                if (mode == 1) check (String ("Cas ") + t.nm + " (ITU 4x, par defaut)", v, t.want, 0.4, 0.2);
+                else std::cout << "  info  " << (String ("Cas ") + t.nm + " (haute precision)").paddedRight (' ', 58) << String (v, 3).paddedLeft (' ', 9) << "   (attaque brusque reconstituee)\n";
+            }
+        }
         std::cout << "== EBU Tech 3342 (LRA) ==\n";
         runSegments ({ { -20, 20 }, { -30, 20 } }, fs, I, L, S, M);   check ("Cas 1 : -20 / -30 dBFS : LRA", L, 10.0, 1.0, 1.0);
         runSegments ({ { -20, 20 }, { -15, 20 } }, fs, I, L, S, M);   check ("Cas 2 : -20 / -15 dBFS : LRA", L, 5.0, 1.0, 1.0);
@@ -194,6 +277,7 @@ int main (int argc, char** argv)
         {
             LoudmixProcessor p; p.setPlayConfigDetails (2, 2, fs, B); p.prepareToPlay (fs, B);
             TestMusic tm (fs); AudioBuffer<float> x (2, B);
+            p.tpMode = 0;
             const int blocks = (int) (20.0 * fs / B);
             std::vector<float> l ((size_t) blocks * B), r ((size_t) blocks * B);
             for (size_t i = 0; i < l.size(); ++i) tm.next (l[i], r[i]);
@@ -238,6 +322,26 @@ int main (int argc, char** argv)
         snap (ed, "loudmix_overview.png", 2.0f);
         ed.showStatus ("TARGET  SPOTIFY / TIDAL  -14 LUFS"); ed.statusAlpha = 1.0f;
         snap (ed, "loudmix_status.png", 2.0f);
+        // anti-scintillement : hors de la pastille, l'image doit être identique avec ou sans ligne d'état
+        {
+            ed.statusAlpha = 0.0f; auto a = ed.createComponentSnapshot (ed.getLocalBounds(), true, 1.0f);
+            ed.statusAlpha = 1.0f; auto b = ed.createComponentSnapshot (ed.getLocalBounds(), true, 1.0f);
+            const auto pr = ed.pill().expanded (6).toNearestInt();
+            int diff = 0;
+            for (int y = 0; y < a.getHeight(); ++y) for (int x = 0; x < a.getWidth(); ++x)
+                if (! pr.contains (x, y) && a.getPixelAt (x, y) != b.getPixelAt (x, y)) ++diff;
+            check ("Anti-scintillement : pixels changes hors pastille (ligne d'etat)", diff, 0.0, 0.0, 0.0);
+            auto c2 = ed.createComponentSnapshot (ed.getLocalBounds(), true, 1.0f);
+            int d2 = 0;
+            for (int y = 0; y < b.getHeight(); ++y) for (int x = 0; x < b.getWidth(); ++x) if (b.getPixelAt (x, y) != c2.getPixelAt (x, y)) ++d2;
+            check ("Anti-scintillement : deux dessins de suite identiques", d2, 0.0, 0.0, 0.0);
+        }
+        ed.statusTime = -10; ed.statusAlpha = 0;
+        p.unitsLU = true; ed.lastReadoutsSig = -1; ed.timerCallback();
+        snap (ed, "loudmix_lu.png", 2.0f);
+        p.unitsLU = false; p.platformsView = true; ed.timerCallback();
+        snap (ed, "loudmix_platforms.png", 2.0f);
+        p.platformsView = false;
     }
     return fails == 0 ? 0 : 1;
 }

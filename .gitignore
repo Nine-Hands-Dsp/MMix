@@ -2,3 +2,6 @@ build/
 build-*/
 *.user
 .DS_Store
+docs/*.pdf
+JUCE/
+dist/

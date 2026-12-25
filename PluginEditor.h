@@ -34,6 +34,7 @@ namespace LoudmixUi
         static constexpr int kRing = LoudmixProcessor::kHistRate * 300 + 8;
         Rectangle<float> chip (int i) const;
     private:
+        void paintPlatforms (Graphics& g, Rectangle<float> area);
         struct Pt { float m, s, tp, i; uint8_t run; };
         LoudmixEditor& ed;
         std::vector<Pt> ring = std::vector<Pt> ((size_t) kRing, Pt { -200.0f, -200.0f, -200.0f, -200.0f, 1 });
@@ -65,7 +66,8 @@ namespace LoudmixUi
         void tick();
     private:
         LoudmixEditor& ed;
-        float lv[2] { -100.0f, -100.0f }, hold[2] { -100.0f, -100.0f }; double holdT[2] {};
+        float lv[2] { -100.0f, -100.0f }, hold[2] { -100.0f, -100.0f }; double holdT[2] {}, lastData[2] {};
+        float lastM = -300.0f, lastS = -300.0f;
     };
 
     //------------------------------------------------------------------ analyseur de spectre (mid + side)
@@ -108,6 +110,8 @@ namespace LoudmixUi
         std::vector<float> tx = std::vector<float> (LoudmixProcessor::kFifoSize), ty = std::vector<float> (LoudmixProcessor::kFifoSize);
         Image img { Image::ARGB, kRes, kRes, true };
         float zoom = 3.0f, shownCorr = 0.0f;
+        bool scopeLit = true;
+        std::vector<PixelARGB> lut;
     };
 }
 
@@ -141,7 +145,18 @@ public:
     void resetAll();
 
     // mesures calculées sur tous les blocs (fil de l'interface)
-    double integrated = -200.0, lra = 0.0;
+    double integrated = -200.0, lra = 0.0, psr = -200.0;
+
+    // unités : LUFS (absolu) ou LU (par rapport à la cible)
+    bool relative() const { return proc.unitsLU.load(); }
+    juce::String loudStr (double lufs) const
+    {
+        if (lufs <= -199.0) return "-.-";
+        if (! relative()) return juce::String (lufs, 1);
+        const double d = lufs - proc.currentTarget().lufs;
+        return (d > 0.0 ? "+" : "") + juce::String (d, 1);
+    }
+    juce::String measurementsText() const;
 
     LoudmixUi::History history;
     LoudmixUi::Readouts readouts;
@@ -163,6 +178,7 @@ private:
     double lastRendererCheck = 0, lastPaint = 0, pendingSince = 0;
     std::vector<float> lraScratch;
     int statsTick = 0, lastResetCount = -1;
+    juce::int64 lastReadoutsSig = -1;
 
     // barre de cible / ligne d'état (même pastille)
     juce::String status;

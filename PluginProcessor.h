@@ -75,6 +75,7 @@ public:
     std::atomic<float> corr { 0.0f }, balanceDb { 0.0f }, sideDb { -100.0f };
     std::atomic<bool>  hasSignal { false }, running { true };
     std::atomic<bool>  resetMeters { false };
+    std::atomic<float> measuredSec { 0.0f };                    // durée mesurée depuis la remise à zéro (s)
     std::atomic<int>   resetCount { 0 };                        // incrémenté à chaque remise à zéro (l'interface vide son historique)
     std::atomic<double> currentRate { 48000.0 };
     std::atomic<int>   channels { 2 };
@@ -86,7 +87,9 @@ public:
     std::atomic<int>  scaleIdx { 0 };         // cible +9 / -27, EBU +9, 0 à -60 LUFS
     std::atomic<int>  specMode { 0 };         // 0 mid + side, 1 mid
     std::atomic<bool> specHold { true };
-    std::atomic<int>  tpMode { 0 };           // 0 haute précision (8x, 512 coefficients), 1 ITU-R BS.1770-4 (4x)
+    std::atomic<bool> unitsLU { false };      // affichage en LU (0 LU = cible) au lieu de LUFS
+    std::atomic<bool> platformsView { false }; // tableau de normalisation des plateformes
+    std::atomic<int>  tpMode { 1 };           // 0 haute précision (8x, 512 coefficients), 1 ITU-R BS.1770-4 (4x, conforme EBU Tech 3341, par défaut)
 
     //------------------------------------------------------------------ MIDI Learn (aucun CC par défaut)
     static constexpr int kMaxParams = 16;

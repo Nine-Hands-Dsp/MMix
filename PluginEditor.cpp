@@ -11,8 +11,12 @@ using LoudmixMenu::fnt;
 namespace
 {
     double nowS() { return Time::getMillisecondCounterHiRes() * 0.001; }
-    String luStr (double v, int dec = 1) { return v <= -199.0 ? String ("-.-") : String (v, dec); }
     String signedStr (double v, int dec = 1) { return (v > 0.0 ? "+" : "") + String (v, dec); }
+    String durStr (double sec)
+    {
+        const int t = (int) sec, h = t / 3600, m = (t / 60) % 60, se = t % 60;
+        return h > 0 ? String::formatted ("%d:%02d:%02d", h, m, se) : String::formatted ("%02d:%02d", m, se);
+    }
 
     // lumière d'ambiance de la façade : source sur la diagonale haut gauche (45°)
     void paintFacade (Graphics& g, Rectangle<float> r)
@@ -35,9 +39,7 @@ namespace
         ColourGradient bg (top, r.getX(), r.getY(), bottom, r.getRight(), r.getBottom(), false);
         g.setGradientFill (bg);
         g.fillRoundedRectangle (r, 7.0f * s);
-        g.setColour (col::panelBorder);
-        g.drawRoundedRectangle (r.reduced (0.5f), 7.0f * s, 1.0f);
-        g.setColour (Colours::white.withAlpha (0.04f));
+        g.setColour (Colours::white.withAlpha (0.04f));                // arête éclairée (lumière haut gauche), sans cadre
         g.drawLine (r.getX() + 8 * s, r.getY() + 1.0f, r.getRight() - 8 * s, r.getY() + 1.0f, 1.0f);
     }
 
@@ -51,8 +53,6 @@ namespace
             g.setColour (col::accent.withAlpha (0.10f * glow)); g.fillRoundedRectangle (r.expanded (2.5f * s), 6.0f * s);
             g.setColour (col::accentDeep); g.fillRoundedRectangle (r, 4.0f * s);
         }
-        g.setColour (on ? col::accent : col::segBorder);
-        g.drawRoundedRectangle (r.reduced (0.5f), 4.0f * s, 1.0f);
         g.setColour (on ? Colours::white : dimText ? col::dim : Colour (0xffc3cad3));
         g.setFont (f);
         g.drawFittedText (t, r.toNearestInt(), Justification::centred, 1, 0.8f);
@@ -111,13 +111,20 @@ void History::clear()
     repaint();
 }
 
+// 0 PLATFORMS, 1 LU, 2..5 durées, 6 FREEZE (calées à droite)
 Rectangle<float> History::chip (int i) const
 {
     const float s = ed.sc();
-    static const float w[5] = { 26, 26, 30, 30, 40 };
+    static const float w[7] = { 62, 24, 26, 26, 30, 30, 40 };
+    static const float gapBefore[7] = { 0, 3, 12, 3, 3, 3, 12 };   // écart avec la pastille de gauche
     float x = (float) getWidth() - 29.0f * s;
-    for (int k = 4; k >= i; --k) x -= (w[k] + 3.0f) * s;
-    return { x + 3.0f * s, 12.0f * s, w[i] * s, 14.0f * s };
+    for (int k = 6; k >= 0; --k)
+    {
+        x -= w[k] * s;
+        if (k == i) break;
+        x -= gapBefore[k] * s;
+    }
+    return { x, 12.0f * s, w[i] * s, 14.0f * s };
 }
 
 Rectangle<float> History::plot() const
@@ -126,14 +133,16 @@ Rectangle<float> History::plot() const
     return { 2.0f * s, 38.0f * s, (float) getWidth() - 42.0f * s, (float) getHeight() - 38.0f * s - 28.0f * s };
 }
 
+// échelles : 0 large (cible +9 / -27, par défaut), 1 EBU +9, 2 absolue 0 à -60 LUFS, 3 EBU +18 (EBU Tech 3341)
 void History::range (float& hi, float& lo, float& step) const
 {
     const float t = ed.proc.currentTarget().lufs;
     switch (ed.proc.scaleIdx.load())
     {
-        case 1:  hi = t + 9.0f; lo = t - 18.0f; step = 3.0f; break;
-        case 2:  hi = 0.0f; lo = -60.0f; step = 6.0f; break;
-        default: hi = t + 9.0f; lo = t - 27.0f; step = 3.0f; break;
+        case 1:  hi = t + 9.0f;  lo = t - 18.0f; step = 3.0f; break;
+        case 2:  hi = 0.0f;      lo = -60.0f;    step = 6.0f; break;
+        case 3:  hi = t + 18.0f; lo = t - 36.0f; step = 6.0f; break;
+        default: hi = t + 9.0f;  lo = t - 27.0f; step = 3.0f; break;
     }
 }
 
@@ -156,8 +165,83 @@ void History::tick (double integratedNow)
             ring[(size_t) ringPos] = { h.m, h.s, h.tpDb, (float) integratedNow, h.running };
             ringPos = (ringPos + 1) % kRing;
         }
+        // PSR : true peak des 3 dernières secondes moins le court terme
+        float tp3 = -200.0f;
+        for (int i = 1; i <= 3 * LoudmixProcessor::kHistRate; ++i) tp3 = jmax (tp3, ring[(size_t) ((ringPos - i + kRing) % kRing)].tp);
+        const float S = ed.proc.shortTerm.load();
+        ed.psr = (S > -199.0f && tp3 > -150.0f) ? (double) (tp3 - S) : -200.0;
         ed.askRepaint (getBoundsInParent());
     }
+}
+
+// normalisation des plateformes : gain appliqué à la lecture, selon les règles publiées ou observées
+namespace
+{
+    struct Platform { const char* name; float target; int rule; };   // rule : 0 baisse seulement, 1 monte jusqu'au true peak -1 dBTP, 2 limiteur
+    const Platform kPlatforms[] = { { "Spotify", -14.0f, 1 }, { "Spotify Loud", -11.0f, 2 }, { "Apple Music", -16.0f, 1 }, { "YouTube", -14.0f, 0 },
+                                    { "Tidal", -14.0f, 0 }, { "Amazon Music", -14.0f, 0 }, { "Deezer", -15.0f, 0 }, { "SoundCloud", -14.0f, 0 } };
+}
+
+void History::paintPlatforms (Graphics& g, Rectangle<float> area)
+{
+    const float s = ed.sc();
+    {
+        Graphics::ScopedSaveState ss (g);
+        g.setColour (col::screen);
+        g.fillRoundedRectangle (area, 7.0f * s);                    // coins arrondis de l'écran conservés
+    }
+    const double I = ed.integrated;
+    const double tpL = loudmix::gainToDb (ed.proc.tpMax[0].load()), tpR = loudmix::gainToDb (ed.proc.tpMax[1].load());
+    const bool tpValid = ed.proc.tpMax[0].load() > 1.0e-6f || ed.proc.tpMax[1].load() > 1.0e-6f;
+    const double tp = jmax (tpL, tpR);
+    const float x0 = area.getX() + 24 * s, W = area.getWidth() - 48 * s;
+    const float cx[5] = { x0, x0 + W * 0.28f, x0 + W * 0.43f, x0 + W * 0.60f, x0 + W * 0.76f };
+    float y = area.getY() + 4 * s;
+    g.setFont (ed.font (2, 7.0f * s).withExtraKerningFactor (0.14f));
+    g.setColour (col::dim);
+    const char* hd[5] = { "PLATFORM", "TARGET", "PLAYBACK GAIN", "PEAK AFTER", "RESULT" };
+    for (int i = 0; i < 5; ++i) g.drawText (hd[i], Rectangle<float> (cx[i], y, 150 * s, 12 * s), Justification::centredLeft, false);
+    y += 18 * s;
+    if (I <= -199.0)
+    {
+        g.setFont (ed.font (1, 10.0f * s)); g.setColour (col::dim);
+        g.drawText ("Play the song to measure its integrated loudness", area.withTrimmedTop (y - area.getY()).withHeight (40 * s), Justification::centred, false);
+        return;
+    }
+    const float rowH = (area.getBottom() - y - 16 * s) / (float) std::size (kPlatforms);
+    for (auto& pf : kPlatforms)
+    {
+        double gain = pf.target - I;
+        String res; Colour rc = col::text;
+        if (pf.rule == 0 && gain > 0.0) { gain = 0.0; res = "Unchanged (Quieter Than Target)"; rc = col::dim; }
+        else if (pf.rule == 1 && gain > 0.0 && tpValid && tp + gain > -1.0)
+        {
+            gain = jmax (0.0, -1.0 - tp); res = "Raised " + String (gain, 1) + " dB, Limited By Peaks"; rc = col::amber;
+        }
+        else if (std::abs (gain) < 0.05) { res = "Unchanged (On Target)"; rc = col::accentHi; }
+        else res = gain < 0 ? "Turned Down " + String (-gain, 1) + " dB" : "Turned Up " + String (gain, 1) + " dB";
+        if (pf.rule == 2) res = (gain < 0 ? "Turned Down " + String (-gain, 1) + " dB" : "Turned Up " + String (gain, 1) + " dB, Limiter");
+        const double after = tp + gain;
+        // Spotify : au-dessus de -14 LUFS, true peak conseillé sous -2 dBTP
+        const double lim = (String (pf.name) == "Spotify" && I > -14.0) ? -2.0 : -1.0;
+        const Colour pc = ! tpValid ? col::dim : (pf.rule == 2 && after > -1.0) ? col::amber : after > lim + 1.0e-3 ? col::hot : col::text;
+        const float yy = y;
+        g.setColour (Colour (0xff141a21)); g.drawHorizontalLine ((int) (yy + rowH - 1), x0, x0 + W);
+        g.setFont (ed.font (1, 9.5f * s)); g.setColour (col::text);
+        g.drawText (pf.name, Rectangle<float> (cx[0], yy, 150 * s, rowH), Justification::centredLeft, false);
+        g.setFont (ed.font (3, 10.0f * s)); g.setColour (col::dim);
+        g.drawText (String ((int) pf.target) + " LUFS", Rectangle<float> (cx[1], yy, 120 * s, rowH), Justification::centredLeft, false);
+        g.setColour (std::abs (gain) < 0.05 ? col::dim : col::text);
+        g.drawText (signedStr (gain) + " dB", Rectangle<float> (cx[2], yy, 120 * s, rowH), Justification::centredLeft, false);
+        g.setColour (pc);
+        g.drawText (tpValid ? signedStr (after) + " dBTP" : String ("-.-"), Rectangle<float> (cx[3], yy, 120 * s, rowH), Justification::centredLeft, false);
+        g.setFont (ed.font (1, 9.0f * s)); g.setColour (rc);
+        g.drawText (res, Rectangle<float> (cx[4], yy, x0 + W - cx[4], rowH), Justification::centredLeft, false);
+        y += rowH;
+    }
+    g.setFont (ed.font (0, 7.0f * s)); g.setColour (col::label);
+    g.drawText ("Estimate from each platform's published or observed normalization. Peak After in red: risk of distortion after encoding.",
+                Rectangle<float> (x0, area.getBottom() - 14 * s, W, 12 * s), Justification::centredLeft, false);
 }
 
 void History::paint (Graphics& g)
@@ -171,9 +255,10 @@ void History::paint (Graphics& g)
     float hi, lo, step; range (hi, lo, step);
     const auto& tg = ed.proc.currentTarget();
     const float plotR = p.getRight();
+    const bool rel = ed.relative();
 
-    // grille et échelle (LUFS)
-    for (float v = std::ceil (lo / step) * step; v <= hi + 0.01f; v += step)
+    // grille et échelle (LUFS, ou LU par rapport à la cible)
+    for (float v = std::ceil ((lo - tg.lufs) / step) * step + tg.lufs; v <= hi + 0.01f; v += step)
     {
         const float y = yOf (v);
         g.setColour (col::grid);
@@ -181,7 +266,8 @@ void History::paint (Graphics& g)
         const bool isT = std::abs (v - tg.lufs) < 0.01f;
         g.setColour (isT ? col::accent : col::label.withAlpha (0.85f));
         g.setFont (ed.font (isT ? 2 : 0, 7.6f * s));
-        g.drawText (String ((int) std::round (v)), Rectangle<float> (plotR + 5.0f * s, y - 6.0f * s, 30.0f * s, 12.0f * s), Justification::centredLeft, false);
+        const String lab = rel ? (isT ? String ("0") : signedStr (v - tg.lufs, 0)) : String ((int) std::round (v));
+        g.drawText (lab, Rectangle<float> (plotR + 5.0f * s, y - 6.0f * s, 30.0f * s, 12.0f * s), Justification::centredLeft, false);
     }
     for (float x = p.getX(); x < plotR; x += 62.5f * s) { g.setColour (col::grid); g.drawVerticalLine ((int) x, p.getY(), p.getBottom()); }
 
@@ -230,58 +316,74 @@ void History::paint (Graphics& g)
     pm.lineTo (plotR, yb); pm.closeSubPath();
     ps.lineTo (plotR, yb); ps.closeSubPath();
 
-    g.saveState();
-    g.reduceClipRegion (p.withTrimmedTop (-4.0f * s).toNearestInt());
-    // momentané (gris)
-    g.setGradientFill (ColourGradient (Colour (0x3a8d96a4), 0, yOf (tg.lufs + 6.0f), Colour (0x045d6675), 0, yb, false));
-    g.fillPath (pm);
-    g.setColour (Colour (0x998d96a4));
-    g.strokePath (lm, PathStrokeType (0.9f * s));
-    // court terme (vert)
     {
-        ColourGradient sg (col::accent.withAlpha (0.20f), 0, yOf (tg.lufs + 3.0f), col::accent.withAlpha (0.0f), 0, yOf (tg.lufs - 14.0f), false);
-        g.setGradientFill (sg);
-        g.fillPath (ps);
-        g.setColour (col::accent.withAlpha (0.25f * ed.glow()));
-        g.strokePath (ls, PathStrokeType (4.5f * s, PathStrokeType::curved, PathStrokeType::rounded));
-        g.setColour (col::accentHi);
-        g.strokePath (ls, PathStrokeType (1.6f * s, PathStrokeType::curved, PathStrokeType::rounded));
+        Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (p.withTrimmedTop (-4.0f * s).toNearestInt());
+        // momentané (gris)
+        g.setGradientFill (ColourGradient (Colour (0x3a8d96a4), 0, yOf (tg.lufs + 6.0f), Colour (0x045d6675), 0, yb, false));
+        g.fillPath (pm);
+        g.setColour (Colour (0x998d96a4));
+        g.strokePath (lm, PathStrokeType (0.9f * s));
+        // court terme (vert)
+        {
+            ColourGradient sg (col::accent.withAlpha (0.20f), 0, yOf (tg.lufs + 3.0f), col::accent.withAlpha (0.0f), 0, yOf (tg.lufs - 14.0f), false);
+            g.setGradientFill (sg);
+            g.fillPath (ps);
+            g.setColour (col::accent.withAlpha (0.25f * ed.glow()));
+            g.strokePath (ls, PathStrokeType (4.5f * s, PathStrokeType::curved, PathStrokeType::rounded));
+            g.setColour (col::accentHi);
+            g.strokePath (ls, PathStrokeType (1.6f * s, PathStrokeType::curved, PathStrokeType::rounded));
+        }
+        // intégrée (blanc)
+        g.setColour (Colours::white.withAlpha (0.9f));
+        g.strokePath (li, PathStrokeType (1.2f * s));
+        // cible (pointillés)
+        {
+            const float yt = yOf (tg.lufs);
+            Path pl; pl.startNewSubPath (p.getX(), yt); pl.lineTo (plotR, yt);
+            g.setColour (col::accent.withAlpha (0.85f));
+            g.fillPath (dashed (pl, 3.5f * s, 3.0f * s, 1.3f * s));
+        }
+        // mesure en pause (transport arrêté)
+        for (auto& q : paused) { g.setColour (Colours::black.withAlpha (0.35f)); g.fillRect (Rectangle<float> (q.first - q.second * 0.5f, p.getY(), q.second + 0.5f, p.getHeight())); }
+        // dépassements du true peak de la cible
+        for (auto& q : overs) { g.setColour (col::hot); g.fillRect (Rectangle<float> (q.first - q.second * 0.5f, p.getY() - 3.0f * s, jmax (1.5f * s, q.second + 0.5f), 4.0f * s)); }
+        // fondu à droite (arrivée des points)
+        g.setGradientFill (ColourGradient (col::screen.withAlpha (0.0f), plotR - 45.0f * s, 0, col::screen, plotR, 0, false));
+        g.fillRect (Rectangle<float> (plotR - 45.0f * s, p.getY() - 4.0f * s, 45.0f * s, p.getHeight() + 6.0f * s));
     }
-    // intégrée (blanc)
-    g.setColour (Colours::white.withAlpha (0.9f));
-    g.strokePath (li, PathStrokeType (1.2f * s));
-    // cible (pointillés)
-    {
-        const float yt = yOf (tg.lufs);
-        Path pl; pl.startNewSubPath (p.getX(), yt); pl.lineTo (plotR, yt);
-        g.setColour (col::accent.withAlpha (0.85f));
-        g.fillPath (dashed (pl, 3.5f * s, 3.0f * s, 1.3f * s));
-    }
-    // mesure en pause (transport arrêté)
-    for (auto& q : paused) { g.setColour (Colours::black.withAlpha (0.35f)); g.fillRect (Rectangle<float> (q.first - q.second * 0.5f, p.getY(), q.second + 0.5f, p.getHeight())); }
-    // dépassements du true peak de la cible
-    for (auto& q : overs) { g.setColour (col::hot); g.fillRect (Rectangle<float> (q.first - q.second * 0.5f, p.getY() - 3.0f * s, jmax (1.5f * s, q.second + 0.5f), 4.0f * s)); }
-    // fondu à droite (arrivée des points)
-    g.setGradientFill (ColourGradient (col::screen.withAlpha (0.0f), plotR - 45.0f * s, 0, col::screen, plotR, 0, false));
-    g.fillRect (Rectangle<float> (plotR - 45.0f * s, p.getY() - 4.0f * s, 45.0f * s, p.getHeight() + 6.0f * s));
-    g.restoreState();
 
-    // titre
+    // normalisation des plateformes (par-dessus le graphique)
+    const bool pfView = ed.proc.platformsView.load();
+    if (pfView) paintPlatforms (g, Rectangle<float> (0.0f, p.getY() - 8 * s, r.getWidth(), r.getHeight() - p.getY() + 8 * s));
+
+    // titre + durée mesurée
     g.setFont (ed.font (2, 7.6f * s).withExtraKerningFactor (0.18f));
     g.setColour (col::dim);
-    g.drawText ("LOUDNESS HISTORY", Rectangle<float> (12.0f * s, 12.0f * s, 200.0f * s, 14.0f * s), Justification::centredLeft, false);
+    const String title = pfView ? "PLATFORM NORMALIZATION" : "LOUDNESS HISTORY";
+    const float tw = GlyphArrangement::getStringWidth (g.getCurrentFont(), title);
+    g.drawText (title, Rectangle<float> (12.0f * s, 12.0f * s, tw + 4.0f, 14.0f * s), Justification::centredLeft, false);
+    {
+        g.setFont (ed.font (3, 8.6f * s));
+        g.setColour (col::text.withAlpha (0.8f));
+        g.drawText (durStr (ed.proc.measuredSec.load()), Rectangle<float> (12.0f * s + tw + 10.0f * s, 12.0f * s, 60.0f * s, 14.0f * s), Justification::centredLeft, false);
+    }
     if (ed.proc.prm.freeze->load() > 0.5f || ! ed.proc.running.load())
     {
-        const String st = ed.proc.prm.freeze->load() > 0.5f ? "FROZEN" : "PAUSED  (TRANSPORT STOPPED)";
+        const String st = ed.proc.prm.freeze->load() > 0.5f ? "FROZEN" : "PAUSED";
+        g.setFont (ed.font (2, 7.6f * s).withExtraKerningFactor (0.18f));
         g.setColour (col::amber);
-        g.drawText (st, Rectangle<float> (120.0f * s, 12.0f * s, 260.0f * s, 14.0f * s), Justification::centredLeft, false);
+        g.drawText (st, Rectangle<float> (12.0f * s + tw + 62.0f * s, 12.0f * s, 120.0f * s, 14.0f * s), Justification::centredLeft, false);
     }
 
-    // pastilles de durée + gel
-    static const char* names[5] = { "10 s", "30 s", "1 min", "5 min", "FREEZE" };
-    for (int i = 0; i < 5; ++i)
-        paintChip (g, chip (i), names[i], i < 4 ? ed.proc.historyIdx.load() == i : ed.proc.prm.freeze->load() > 0.5f, s, ed.font (1, 8.0f * s), ed.glow(), true);
+    // pastilles : plateformes, unités, durées, gel
+    static const char* names[7] = { "PLATFORMS", "LU", "10 s", "30 s", "1 min", "5 min", "FREEZE" };
+    const bool on[7] = { pfView, rel, ed.proc.historyIdx.load() == 0, ed.proc.historyIdx.load() == 1, ed.proc.historyIdx.load() == 2,
+                         ed.proc.historyIdx.load() == 3, ed.proc.prm.freeze->load() > 0.5f };
+    for (int i = 0; i < 7; ++i)
+        paintChip (g, chip (i), names[i], on[i], s, ed.font (1, 8.0f * s), ed.glow(), true);
 
+    if (pfView) return;
     // légende
     const float ly = r.getBottom() - 13.0f * s;
     g.setFont (ed.font (2, 7.4f * s).withExtraKerningFactor (0.14f));
@@ -289,8 +391,8 @@ void History::paint (Graphics& g)
     {
         Path d; d.startNewSubPath (lx, ly); d.lineTo (lx + 11.0f * s, ly);
         g.setColour (col::accent); g.fillPath (dashed (d, 3.0f * s, 2.0f * s, 1.3f * s));
-        const String t = "TARGET  " + String ((int) tg.lufs) + " LUFS";
-        g.drawText (t, Rectangle<float> (lx + 15.0f * s, ly - 6.0f * s, 120.0f * s, 12.0f * s), Justification::centredLeft, false);
+        const String t = "TARGET  " + String ((int) tg.lufs) + " LUFS" + (rel ? "  =  0 LU" : "");
+        g.drawText (t, Rectangle<float> (lx + 15.0f * s, ly - 6.0f * s, 160.0f * s, 12.0f * s), Justification::centredLeft, false);
         lx += 15.0f * s + GlyphArrangement::getStringWidth (g.getCurrentFont(), t) + 22.0f * s;
     }
     const std::pair<const char*, Colour> items[4] = { { "SHORT-TERM", col::accentHi }, { "MOMENTARY", Colour (0xff8d96a4) },
@@ -300,30 +402,26 @@ void History::paint (Graphics& g)
         g.setColour (it.second);
         g.fillRoundedRectangle (Rectangle<float> (lx, ly - 2.5f * s, 7.0f * s, 5.0f * s), 1.0f * s);
         g.setColour (Colour (0xffc9d0d9));
-        const float tw = GlyphArrangement::getStringWidth (g.getCurrentFont(), it.first);
-        g.drawText (it.first, Rectangle<float> (lx + 11.0f * s, ly - 6.0f * s, tw + 4.0f, 12.0f * s), Justification::centredLeft, false);
-        lx += tw + 28.0f * s;
+        const float iw = GlyphArrangement::getStringWidth (g.getCurrentFont(), it.first);
+        g.drawText (it.first, Rectangle<float> (lx + 11.0f * s, ly - 6.0f * s, iw + 4.0f, 12.0f * s), Justification::centredLeft, false);
+        lx += iw + 28.0f * s;
     }
-
-    // bord + ombre intérieure
-    g.setColour (col::screenBorder);
-    g.drawRoundedRectangle (r.reduced (0.5f), 7.0f * s, 1.0f);
-    g.setColour (Colours::black.withAlpha (0.5f));
-    g.drawRoundedRectangle (r.reduced (1.5f), 6.5f * s, 1.5f);
 }
 
 void History::mouseDown (const MouseEvent& e)
 {
     if (e.mods.isPopupMenu())
     {
-        if (chip (4).expanded (2.0f).contains (e.position)) { ed.showParamMidiMenu ("freeze", "Freeze"); return; }
+        if (chip (6).expanded (2.0f).contains (e.position)) { ed.showParamMidiMenu ("freeze", "Freeze"); return; }
         ed.showMainMenu();
         return;
     }
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 7; ++i)
         if (chip (i).expanded (2.0f).contains (e.position))
         {
-            if (i < 4) { ed.proc.historyIdx = i; static const char* t[4] = { "10 S", "30 S", "1 MIN", "5 MIN" }; ed.showStatus ("HISTORY  " + String (t[i])); }
+            if (i == 0) { ed.proc.platformsView = ! ed.proc.platformsView.load(); ed.showStatus (ed.proc.platformsView.load() ? "PLATFORM NORMALIZATION" : "LOUDNESS HISTORY"); }
+            else if (i == 1) { ed.proc.unitsLU = ! ed.proc.unitsLU.load(); ed.showStatus (ed.proc.unitsLU.load() ? "UNITS  LU (RELATIVE TO TARGET)" : "UNITS  LUFS"); ed.readouts.repaint(); }
+            else if (i < 6) { ed.proc.historyIdx = i - 2; static const char* t[4] = { "10 S", "30 S", "1 MIN", "5 MIN" }; ed.showStatus ("HISTORY  " + String (t[i - 2])); }
             else ed.toggleParam ("freeze");
             repaint();
             return;
@@ -343,6 +441,7 @@ void Readouts::paint (Graphics& g)
     const auto& tg = ed.proc.currentTarget();
     const double I = ed.integrated;
     const float W = r.getWidth();
+    const String unit = ed.relative() ? "LU" : "LUFS";
 
     // intégrée
     panelTitle (g, ed, "INTEGRATED", Rectangle<float> (12 * s, 9 * s, 120 * s, 10 * s));
@@ -350,15 +449,16 @@ void Readouts::paint (Graphics& g)
         const Colour c = targetColour (I, tg.lufs);
         if (I > -199.0 && c == col::accentHi)
         {
+            Graphics::ScopedSaveState ss (g);
             g.setColour (col::accent.withAlpha (0.10f * ed.glow()));
             g.fillRoundedRectangle (Rectangle<float> (8 * s, 22 * s, W - 16 * s, 40 * s), 6 * s);
         }
         g.setFont (ed.font (3, 31.0f * s));
         g.setColour (c);
-        g.drawText (luStr (I), Rectangle<float> (8 * s, 20 * s, W - 52 * s, 42 * s), Justification::centredRight, false);
+        g.drawText (ed.loudStr (I), Rectangle<float> (8 * s, 20 * s, W - 52 * s, 42 * s), Justification::centredRight, false);
         g.setFont (ed.font (1, 8.0f * s));
         g.setColour (col::dim);
-        g.drawText ("LUFS", Rectangle<float> (W - 42 * s, 42 * s, 34 * s, 12 * s), Justification::centredLeft, false);
+        g.drawText (unit, Rectangle<float> (W - 42 * s, 42 * s, 34 * s, 12 * s), Justification::centredLeft, false);
     }
     // écart à la cible : texte + règle ± 6 LU
     {
@@ -384,7 +484,10 @@ void Readouts::paint (Graphics& g)
         if (I > -199.0)
         {
             const float x = cx + jlimit (-6.0f, 6.0f, (float) (I - tg.lufs)) * k;
-            g.setColour (c.withAlpha (0.35f * ed.glow())); g.fillEllipse (Rectangle<float> (11 * s, 11 * s).withCentre ({ x, bar.getCentreY() }));
+            {
+                Graphics::ScopedSaveState ss (g);
+                g.setColour (c.withAlpha (0.35f * ed.glow())); g.fillEllipse (Rectangle<float> (11 * s, 11 * s).withCentre ({ x, bar.getCentreY() }));
+            }
             g.setColour (c); g.fillEllipse (Rectangle<float> (6 * s, 6 * s).withCentre ({ x, bar.getCentreY() }));
         }
     }
@@ -395,14 +498,20 @@ void Readouts::paint (Graphics& g)
     const double tp = jmax (tpL, tpR);
     const bool tpValid = ed.proc.tpMax[0].load() > 1.0e-6f || ed.proc.tpMax[1].load() > 1.0e-6f;
     const double S = ed.proc.shortTerm.load(), M = ed.proc.momentary.load();
-    struct Row { const char* k; String v; const char* u; Colour c; String sub; };
+    // LRA : EBU Tech 3341, valeur instable pendant la première minute de mesure
+    const bool lraStable = ed.proc.measuredSec.load() >= 60.0f;
+    // limite de true peak : Spotify conseille -2 dBTP au-dessus de -14 LUFS intégrés
+    const double tpLim = (String (tg.shortName).startsWith ("Spotify") && I > -14.0) ? -2.0 : (double) tg.tp;
+    struct Row { const char* k; String v; String u; Colour c; String sub; Colour subC; };
     const Row rows[5] = {
-        { "SHORT-TERM", luStr (S), "LUFS", targetColour (S, tg.lufs), "MAX " + luStr (ed.proc.maxS.load()) },
-        { "MOMENTARY", luStr (M), "LUFS", col::text, "MAX " + luStr (ed.proc.maxM.load()) },
-        { "RANGE (LRA)", I > -199.0 ? String (ed.lra, 1) : String ("-.-"), "LU", col::text, String() },
-        { "TRUE PEAK", tpValid ? signedStr (tp) : String ("-.-"), "dBTP", tpValid && tp > tg.tp + 1.0e-3 ? col::hot : col::text,
-          tpValid ? "L " + signedStr (tpL) + "   R " + signedStr (tpR) : String() },
-        { "PLR", I > -199.0 && tpValid ? String (tp - I, 1) : String ("-.-"), "dB", col::text, String() } };
+        { "SHORT-TERM", ed.loudStr (S), unit, targetColour (S, tg.lufs), "MAX " + ed.loudStr (ed.proc.maxS.load()), col::label },
+        { "MOMENTARY", ed.loudStr (M), unit, col::text, "MAX " + ed.loudStr (ed.proc.maxM.load()), col::label },
+        { "RANGE (LRA)", I > -199.0 ? String (ed.lra, 1) : String ("-.-"), "LU", I > -199.0 && ! lraStable ? col::dim : col::text,
+          I > -199.0 && ! lraStable ? String ("STABILIZING (FIRST MINUTE)") : String(), col::amber.withAlpha (0.8f) },
+        { "TRUE PEAK", tpValid ? signedStr (tp) : String ("-.-"), "dBTP", tpValid && tp > tpLim + 1.0e-3 ? col::hot : col::text,
+          tpValid ? "L " + signedStr (tpL) + "   R " + signedStr (tpR) : String(), col::label },
+        { "PLR", I > -199.0 && tpValid ? String (tp - I, 1) : String ("-.-"), "dB", col::text,
+          ed.psr > -199.0 ? "PSR " + String (ed.psr, 1) + " dB" : String(), col::label } };
     for (int i = 0; i < 5; ++i)
     {
         const float y = (104 + 40 * i) * s;
@@ -412,8 +521,8 @@ void Readouts::paint (Graphics& g)
         if (rows[i].sub.isNotEmpty())
         {
             g.setFont (ed.font (0, 6.8f * s));
-            g.setColour (col::label);
-            g.drawText (rows[i].sub, Rectangle<float> (12 * s, y + 21 * s, 110 * s, 10 * s), Justification::centredLeft, false);
+            g.setColour (rows[i].subC);
+            g.drawText (rows[i].sub, Rectangle<float> (12 * s, y + 21 * s, 130 * s, 10 * s), Justification::centredLeft, false);
         }
         const float uw = 24 * s;
         g.setFont (ed.font (3, 14.0f * s));
@@ -440,13 +549,22 @@ Levels::Levels (LoudmixEditor& e) : ed (e) {}
 void Levels::tick()
 {
     const double t = nowS();
+    bool changed = false;
     for (int c = 0; c < 2; ++c)
     {
-        const float db = (float) loudmix::gainToDb (ed.proc.tpPeak[c].exchange (0.0f));
-        lv[c] = db > lv[c] ? db : jmax (db, lv[c] - 0.75f);            // ~22 dB/s
-        if (db >= hold[c] || t - holdT[c] > 1.5) { hold[c] = db; holdT[c] = t; }
+        // -1 = aucun bloc audio depuis la dernière image (REAPER envoie l'audio par paquets) : on garde la valeur ~165 ms
+        const float v = ed.proc.tpPeak[c].exchange (-1.0f);
+        float db;
+        if (v >= 0.0f) { db = (float) loudmix::gainToDb (v); lastData[c] = t; }
+        else if (t - lastData[c] < 0.165) db = lv[c];
+        else db = -100.0f;
+        const float nl = db > lv[c] ? db : jmax (db, lv[c] - 0.75f);            // ~22 dB/s
+        if (std::abs (nl - lv[c]) > 0.002f) { lv[c] = nl; changed = true; }
+        if (db >= hold[c] || t - holdT[c] > 1.5) { if (std::abs (hold[c] - db) > 0.002f) changed = true; hold[c] = db; holdT[c] = t; }
     }
-    ed.askRepaint (getBoundsInParent());
+    const float m = ed.proc.momentary.load(), st = ed.proc.shortTerm.load();
+    if (std::abs (m - lastM) > 0.002f || std::abs (st - lastS) > 0.002f) { lastM = m; lastS = st; changed = true; }
+    if (changed) ed.askRepaint (getBoundsInParent());
 }
 
 void Levels::paint (Graphics& g)
@@ -465,7 +583,6 @@ void Levels::paint (Graphics& g)
     {
         const auto br = Rectangle<float> (x, top, bw, h);
         g.setColour (col::face); g.fillRoundedRectangle (br, 1.5f * s);
-        g.setColour (Colour (0xff1d232c)); g.drawRoundedRectangle (br, 1.5f * s, 1.0f);
         return br;
     };
     // true peak L / R
@@ -512,7 +629,7 @@ void Levels::paint (Graphics& g)
     g.setColour (col::text);
     const float pk = jmax (hold[0], hold[1]);
     g.drawText (pk <= -60.0f ? String ("-inf") : signedStr (pk), Rectangle<float> (xL - 12 * s, top + h + 13 * s, xR + bw - xL + 24 * s, 11 * s), Justification::centred, false);
-    g.drawText (luStr (lm[1]), Rectangle<float> (xM - 12 * s, top + h + 13 * s, xS + bw - xM + 24 * s, 11 * s), Justification::centred, false);
+    g.drawText (ed.loudStr (lm[1]), Rectangle<float> (xM - 12 * s, top + h + 13 * s, xS + bw - xM + 24 * s, 11 * s), Justification::centred, false);
 }
 
 void Levels::mouseDown (const MouseEvent& e)
@@ -647,7 +764,6 @@ void Spectrum::paint (Graphics& g)
         g.strokePath (path (hold, false), PathStrokeType (0.8f * s));
     }
     g.restoreState();
-    g.setColour (Colour (0xff1d232c)); g.drawRoundedRectangle (p.expanded (2 * s), 5 * s, 1.0f);
     // légende
     if (ed.proc.specMode.load() == 0)
     {
@@ -703,7 +819,8 @@ void Stereo::tick()
         const float want = jlimit (1.0f, 40.0f, 0.30f / rms);
         zoom += (want - zoom) * (want < zoom ? 0.35f : 0.05f);
     }
-    for (auto& v : acc) v *= 0.80f;
+    bool any = false;
+    for (auto& v : acc) { v *= 0.80f; if (v < 0.002f) v = 0.0f; else any = true; }
     const int step = jmax (1, n / 6000);
     const float half = kRes * 0.5f;
     for (int i = 0; i < n; i += step)
@@ -711,18 +828,32 @@ void Stereo::tick()
         const float l = tx[(size_t) i], r = ty[(size_t) i];
         const float x = (r - l) * 0.7071f * zoom, y = (l + r) * 0.7071f * zoom;
         const int px = (int) (half + x * half * 0.92f), py = (int) (half - y * half * 0.92f);
-        if (px >= 0 && px < kRes && py >= 0 && py < kRes) { auto& v = acc[(size_t) (py * kRes + px)]; v = jmin (8.0f, v + 0.55f); }
+        if (px >= 0 && px < kRes && py >= 0 && py < kRes) { auto& v = acc[(size_t) (py * kRes + px)]; v = jmin (8.0f, v + 0.55f); any = true; }
     }
+    if (! any && ! scopeLit) return;                              // nuage éteint et rien de nouveau : aucun redessin
+    scopeLit = any;
     {
+        // table de couleurs (256 niveaux) et écriture directe des pixels : bien moins coûteux que setPixelColour
+        if (lut.empty())
+        {
+            lut.resize (256);
+            for (int k = 0; k < 256; ++k)
+            {
+                const float a = (float) k / 255.0f;
+                lut[(size_t) k] = col::accentHi.withAlpha (a).brighter (jmax (0.0f, a - 0.7f)).getPixelARGB();
+            }
+        }
         Image::BitmapData bd (img, Image::BitmapData::writeOnly);
-        const Colour c = col::accentHi;
         for (int y = 0; y < kRes; ++y)
+        {
+            auto* line = bd.getLinePointer (y);
             for (int x = 0; x < kRes; ++x)
             {
                 const float v = acc[(size_t) (y * kRes + x)];
-                const float a = v <= 0.002f ? 0.0f : jmin (1.0f, std::sqrt (v) * 0.85f);
-                bd.setPixelColour (x, y, c.withAlpha (a).brighter (jmax (0.0f, a - 0.7f)));
+                const int k = v <= 0.0f ? 0 : jmin (255, (int) (std::sqrt (v) * 0.85f * 255.0f));
+                *reinterpret_cast<PixelARGB*> (line + x * bd.pixelStride) = lut[(size_t) k];
             }
+        }
     }
     shownCorr += (ed.proc.corr.load() - shownCorr) * 0.35f;
     ed.askRepaint (getBoundsInParent());
@@ -758,7 +889,6 @@ void Stereo::paint (Graphics& g)
     }
     g.setOpacity (1.0f);
     g.drawImage (img, a.reduced (1.0f), RectanglePlacement::stretchToFit);
-    g.setColour (Colour (0xff1d232c)); g.drawRoundedRectangle (a, 5 * s, 1.0f);
 
     // corrélation
     const float x0 = 158 * s, W = r.getWidth() - x0 - 14 * s;
@@ -773,7 +903,6 @@ void Stereo::paint (Graphics& g)
         const auto bar = Rectangle<float> (x0, 52 * s, W, 8 * s);
         g.setColour (col::face); g.fillRoundedRectangle (bar, 3 * s);
         g.setColour (col::hot.withAlpha (0.18f)); g.fillRect (bar.withWidth (bar.getWidth() * 0.5f).reduced (1.0f));
-        g.setColour (Colour (0xff1d232c)); g.drawRoundedRectangle (bar, 3 * s, 1.0f);
         const float cx = bar.getCentreX();
         g.setColour (col::label); g.fillRect (Rectangle<float> (cx - 0.5f, bar.getY() - 2 * s, 1.0f, bar.getHeight() + 4 * s));
         if (sig)
@@ -808,8 +937,10 @@ void Stereo::paint (Graphics& g)
         const auto st = Rectangle<float> (x0, 134 * s, W, 16 * s);
         String t = "NO SIGNAL"; Colour c = col::dim;
         if (sig) { if (cv < 0.0f) { t = "PHASE PROBLEM  /  MONO LOSS"; c = col::hot; } else if (cv < 0.3f) { t = "VERY WIDE  /  CHECK MONO"; c = col::amber; } else { t = "MONO COMPATIBLE"; c = col::accentHi; } }
-        g.setColour (c.withAlpha (0.10f)); g.fillRoundedRectangle (st, 4 * s);
-        g.setColour (c.withAlpha (0.6f)); g.drawRoundedRectangle (st.reduced (0.5f), 4 * s, 1.0f);
+        {
+            Graphics::ScopedSaveState ss (g);
+            g.setColour (c.withAlpha (0.12f)); g.fillRoundedRectangle (st, 4 * s);
+        }
         g.setFont (ed.font (2, 7.0f * s).withExtraKerningFactor (0.12f)); g.setColour (c);
         g.drawText (t, st, Justification::centred, false);
     }
@@ -917,8 +1048,10 @@ void LoudmixEditor::paint (Graphics& g)
         g.fillRoundedRectangle (p, p.getHeight() * 0.5f);
         g.setColour (col::pillBorder);
         g.drawRoundedRectangle (p.reduced (0.5f), p.getHeight() * 0.5f, 1.0f);
-        const float a = 1.0f - statusAlpha;
-        if (a > 0.01f)
+        // jamais les deux textes en même temps : la ligne d'état remplace tout de suite le nom de la cible
+        const bool showStatusLine = statusAlpha > 0.5f;
+        const float a = 1.0f;
+        if (! showStatusLine)
         {
             const auto& tg = proc.currentTarget();
             const String nm = tg.shortName, lu = "  " + String ((int) tg.lufs) + (String (tg.shortName).startsWith ("ATSC") ? " LKFS" : " LUFS");
@@ -941,17 +1074,19 @@ void LoudmixEditor::paint (Graphics& g)
                 g.fillPath (t);
             }
         }
-        if (statusAlpha > 0.01f)
+        else
         {
             g.setFont (font (1, 12.0f * s));
-            g.setColour (col::accentHi.withAlpha (statusAlpha));
+            g.setColour (col::accentHi);
             nhstatus::draw (g, status, p.reduced (p.getHeight() * 0.5f, 0), Justification::centred);   // chiffres à chasse fixe
         }
     }
 
     // norme + état de la mesure
     {
-        const String l = "EBU R128  " + String::charToString (0xB7) + "  BS.1770-4  " + String::charToString (0xB7) + "  ";
+        // un réglage hors norme (true peak haute précision) sort du mode EBU : il est signalé (EBU Tech 3341)
+        const String dot = String::charToString (0xB7);
+        const String l = (proc.tpMode.load() == 0 ? "TRUE PEAK 8X  " + dot + "  NOT EBU MODE  " : "EBU MODE  " + dot + "  BS.1770-5  ") + dot + "  ";
         const bool frozen = proc.prm.freeze->load() > 0.5f, run = proc.running.load();
         const String t = frozen ? "FROZEN" : run ? "MEASURING" : "PAUSED";
         const auto f = font (1, 7.6f * s).withExtraKerningFactor (0.2f);
@@ -972,7 +1107,6 @@ void LoudmixEditor::paint (Graphics& g)
         g.setGradientFill (halo);
         g.fillEllipse (r.expanded (r.getWidth() * 0.5f));
         g.setColour (Colour (0xff161b22)); g.fillEllipse (r);
-        g.setColour (col::pillBorder); g.drawEllipse (r.reduced (0.5f), 1.0f);
         drawResetIcon (g, r.reduced (7.0f * s), col::accent.interpolatedWith (Colours::white, resetFlash * 0.6f), 1.5f * s);
     }
 }
@@ -1035,7 +1169,7 @@ void LoudmixEditor::showParamMidiMenu (const char* id, const String& title)
     LoudmixMenu::addHeader (m, fonts, LoudmixMenu::icoMidi, col::accent, title, cc >= 0 ? "MIDI CC " + String (cc) : String ("No MIDI CC"));
     m.addItem (1, "MIDI Learn", true, proc.learnParam.load() == pi);
     if (cc >= 0) m.addItem (2, "Clear MIDI");
-    if (proc.learnParam.load() >= 0) m.addItem (3, "Cancel MIDI learn");
+    if (proc.learnParam.load() >= 0) m.addItem (3, "Cancel MIDI Learn");
     m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this, pi] (int r)
     {
         if (r == 1) proc.learnParam = pi;
@@ -1047,7 +1181,7 @@ void LoudmixEditor::showParamMidiMenu (const char* id, const String& title)
 void LoudmixEditor::showTargetMenu()
 {
     PopupMenu m; m.setLookAndFeel (&menuLnf);
-    LoudmixMenu::addHeader (m, fonts, LoudmixMenu::icoAnalyzer, col::accent, "Loudness target", "Integrated " + (integrated > -199 ? String (integrated, 1) + " LUFS" : String ("not measured yet")));
+    LoudmixMenu::addHeader (m, fonts, LoudmixMenu::icoAnalyzer, col::accent, "Loudness Target", "Integrated " + (integrated > -199 ? String (integrated, 1) + " LUFS" : String ("Not Measured Yet")));
     const auto& t = LoudmixProcessor::targets();
     for (int i = 0; i < (int) t.size(); ++i) m.addItem (100 + i, t[(size_t) i].name, true, (int) proc.prm.target->load() == i);
     m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (pill().toNearestInt())), [this] (int r)
@@ -1057,78 +1191,110 @@ void LoudmixEditor::showTargetMenu()
     });
 }
 
+// texte des mesures (copié dans le presse-papiers)
+String LoudmixEditor::measurementsText() const
+{
+    const auto& tg = proc.currentTarget();
+    const double tpL = loudmix::gainToDb (proc.tpMax[0].load()), tpR = loudmix::gainToDb (proc.tpMax[1].load());
+    const bool tpValid = proc.tpMax[0].load() > 1.0e-6f || proc.tpMax[1].load() > 1.0e-6f;
+    auto lu = [] (double v) { return v <= -199.0 ? String ("-") : String (v, 1); };
+    String t;
+    t << "LoudMix - Nine Hands DSP" << newLine
+      << "Duration: " << durStr (proc.measuredSec.load()) << newLine
+      << "Target: " << tg.name << " (True Peak " << String (tg.tp, 1) << " dBTP)" << newLine
+      << "Integrated: " << lu (integrated) << " LUFS" << (integrated > -199.0 ? "  (" + signedStr (integrated - tg.lufs) + " LU)" : String()) << newLine
+      << "Loudness Range (LRA): " << (integrated > -199.0 ? String (lra, 1) : String ("-")) << " LU" << newLine
+      << "True Peak: " << (tpValid ? String (jmax (tpL, tpR), 1) : String ("-")) << " dBTP  (L " << (tpValid ? String (tpL, 1) : String ("-"))
+      << ", R " << (tpValid ? String (tpR, 1) : String ("-")) << ")" << (proc.tpMode.load() == 0 ? "  [High Precision 8x]" : "  [ITU-R BS.1770 4x]") << newLine
+      << "PLR: " << (integrated > -199.0 && tpValid ? String (jmax (tpL, tpR) - integrated, 1) : String ("-")) << " dB" << newLine
+      << "Max Short-Term: " << lu (proc.maxS.load()) << " LUFS" << newLine
+      << "Max Momentary: " << lu (proc.maxM.load()) << " LUFS" << newLine;
+    return t;
+}
+
 void LoudmixEditor::showMainMenu()
 {
     PopupMenu m; m.setLookAndFeel (&menuLnf);
-    LoudmixMenu::addHeader (m, fonts, LoudmixMenu::icoAnalyzer, col::accent, "LoudMix", "Loudness meter");
-    PopupMenu tgt, scale, hist, spec, midi, size, gl;
+    LoudmixMenu::addHeader (m, fonts, LoudmixMenu::icoAnalyzer, col::accent, "LoudMix", "Loudness Meter");
+    PopupMenu tgt, scale, hist, spec, midi, size, gl, units;
     const auto& t = LoudmixProcessor::targets();
     for (int i = 0; i < (int) t.size(); ++i) tgt.addItem (100 + i, t[(size_t) i].name, true, (int) proc.prm.target->load() == i);
-    static const char* sn[3] = { "Target +9 / -27 LU", "EBU +9 (target +9 / -18 LU)", "0 to -60 LUFS" };
-    for (int i = 0; i < 3; ++i) scale.addItem (120 + i, sn[i], true, proc.scaleIdx.load() == i);
-    static const char* hn[4] = { "10 seconds", "30 seconds", "1 minute", "5 minutes" };
+    // échelles : indices enregistrés dans les projets (0 large, 1 EBU +9, 2 absolue, 3 EBU +18)
+    const int order[4] = { 1, 3, 0, 2 };
+    static const char* sn[4] = { "Wide (Target +9 / -27 LU)", "EBU +9 (Target +9 / -18 LU)", "0 To -60 LUFS", "EBU +18 (Target +18 / -36 LU)" };
+    for (int k = 0; k < 4; ++k) scale.addItem (120 + order[k], sn[order[k]], true, proc.scaleIdx.load() == order[k]);
+    static const char* hn[4] = { "10 Seconds", "30 Seconds", "1 Minute", "5 Minutes" };
     for (int i = 0; i < 4; ++i) hist.addItem (130 + i, hn[i], true, proc.historyIdx.load() == i);
+    units.addItem (126, "LUFS (Absolute)", true, ! proc.unitsLU.load());
+    units.addItem (127, "LU (Relative To Target)", true, proc.unitsLU.load());
     spec.addItem (140, "Mid + Side", true, proc.specMode.load() == 0);
-    spec.addItem (141, "Mid only", true, proc.specMode.load() == 1);
+    spec.addItem (141, "Mid Only", true, proc.specMode.load() == 1);
     spec.addSeparator();
-    spec.addItem (142, "Peak hold", true, proc.specHold.load());
+    spec.addItem (142, "Peak Hold", true, proc.specHold.load());
     PopupMenu tpm;
-    tpm.addItem (144, "High precision (8x, < 0.001 dB)", true, proc.tpMode.load() == 0);
-    tpm.addItem (145, "ITU-R BS.1770-4 (4x)", true, proc.tpMode.load() == 1);
-    midi.addItem (160, "Right-click a button to learn", false, false);
+    tpm.addItem (145, "ITU-R BS.1770 (4x, EBU Mode)", true, proc.tpMode.load() == 1);
+    tpm.addItem (144, "High Precision (8x, < 0.001 dB)", true, proc.tpMode.load() == 0);
+    midi.addItem (160, "Right-Click A Button To Learn", false, false);
     for (auto id : { "freeze", "reset", "pause", "autoReset" })
     {
         const int pi = proc.paramIndexOf (id);
         const int cc = proc.ccForParam (pi);
         midi.addItem (190 + pi, "MIDI Learn: " + proc.getParameters()[pi]->getName (40) + (cc >= 0 ? "  (CC " + String (cc) + ")" : String()), true, proc.learnParam.load() == pi);
     }
-    if (proc.learnParam.load() >= 0) midi.addItem (161, "Cancel MIDI learn");
-    midi.addItem (162, "Clear all MIDI");
+    if (proc.learnParam.load() >= 0) midi.addItem (161, "Cancel MIDI Learn");
+    midi.addItem (162, "Clear All MIDI");
     static const char* sz[3] = { "60 %", "75 %", "100 %" };
     const int defSz = nhsize::defaultIndex ("LoudMix", 3);
     const int cur = nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3);
     PopupMenu defSizes;
     for (int i = 0; i < 3; ++i)
     {
-        size.addItem (170 + i, String (sz[i]) + (i == defSz ? "  (default)" : ""), true, cur == i);
+        size.addItem (170 + i, String (sz[i]) + (i == defSz ? "  (Default)" : ""), true, cur == i);
         defSizes.addItem (nhsize::idDefault + i, sz[i], true, i == defSz);
     }
     size.addSeparator();
-    size.addSubMenu ("Default size", defSizes);     // taille des nouvelles fenêtres, commune à toutes les instances
+    size.addSubMenu ("Default Size", defSizes);     // taille des nouvelles fenêtres, commune à toutes les instances
     for (int i = 0; i < 4; ++i) gl.addItem (180 + i, String ((i + 1) * 25) + " %", true, proc.glowIdx.load() == i);
-    m.addSubMenu ("Loudness target", tgt);
+    m.addSubMenu ("Loudness Target", tgt);
     m.addSeparator();
-    m.addItem (150, "Reset meters");
-    m.addItem (151, "Freeze display", true, proc.prm.freeze->load() > 0.5f);
-    m.addItem (152, "Pause when transport stopped", true, proc.prm.pause->load() > 0.5f);
-    m.addItem (153, "Reset on playback start", true, proc.prm.autoReset->load() > 0.5f);
-    m.addSubMenu ("True peak", tpm);
-    m.addSubMenu ("Display range", scale);
-    m.addSubMenu ("History length", hist);
+    m.addItem (150, "Reset Meters");
+    m.addItem (151, "Freeze Display", true, proc.prm.freeze->load() > 0.5f);
+    m.addItem (152, "Pause When Transport Stopped", true, proc.prm.pause->load() > 0.5f);
+    m.addItem (153, "Reset On Playback Start", true, proc.prm.autoReset->load() > 0.5f);
+    m.addItem (154, "Platform Normalization", true, proc.platformsView.load());
+    m.addItem (155, "Copy Measurements");
+    m.addSeparator();
+    m.addSubMenu ("Units", units);
+    m.addSubMenu ("True Peak", tpm);
+    m.addSubMenu ("Display Range", scale);
+    m.addSubMenu ("History Length", hist);
     m.addSubMenu ("Analyzer", spec);
     m.addSeparator();
     m.addSubMenu ("MIDI", midi);
-    m.addSubMenu ("Plugin size", size);
-    m.addSubMenu ("Glow intensity", gl);
+    m.addSubMenu ("Plugin Size", size);
+    m.addSubMenu ("Glow Intensity", gl);
     m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this] (int r)
     {
         if (r >= 100 && r < 120) proc.setParam ("target", (float) (r - 100));
-        else if (r >= 120 && r < 123) proc.scaleIdx = r - 120;
+        else if (r >= 120 && r < 124) proc.scaleIdx = r - 120;
+        else if (r == 126 || r == 127) { proc.unitsLU = r == 127; showStatus (r == 127 ? "UNITS  LU (RELATIVE TO TARGET)" : "UNITS  LUFS"); }
         else if (r >= 130 && r < 134) proc.historyIdx = r - 130;
         else if (r == 140 || r == 141) proc.specMode = r - 140;
         else if (r == 142) { proc.specHold = ! proc.specHold.load(); spectrum.clearHold(); }
-        else if (r == 144 || r == 145) { proc.tpMode = r - 144; showStatus (r == 144 ? "TRUE PEAK  HIGH PRECISION 8X" : "TRUE PEAK  ITU-R BS.1770-4"); }
+        else if (r == 144 || r == 145) { proc.tpMode = r - 144; showStatus (r == 144 ? "TRUE PEAK  HIGH PRECISION 8X" : "TRUE PEAK  ITU-R BS.1770 4X"); }
         else if (r == 150) resetAll();
         else if (r == 151) toggleParam ("freeze");
         else if (r == 152) toggleParam ("pause");
         else if (r == 153) toggleParam ("autoReset");
+        else if (r == 154) proc.platformsView = ! proc.platformsView.load();
+        else if (r == 155) { SystemClipboard::copyTextToClipboard (measurementsText()); showStatus ("MEASUREMENTS COPIED"); }
         else if (r == 161) proc.learnParam = -1;
         else if (r == 162) for (auto& x : proc.ccMap) x = -1;
         else if (r >= 170 && r < 173) { proc.uiSizeIdx = r - 170; setScaleIndex (r - 170); }
         else if (r >= nhsize::idDefault && r < nhsize::idDefault + 3) { nhsize::setDefaultIndex ("LoudMix", r - nhsize::idDefault); proc.uiSizeIdx = -1; setScaleIndex (r - nhsize::idDefault); }
         else if (r >= 180 && r < 184) proc.glowIdx = r - 180;
         else if (r >= 190 && r < 190 + LoudmixProcessor::kMaxParams) proc.learnParam = r - 190;
-        repaint(); history.repaint(); readouts.repaint(); spectrum.repaint(); stereo.repaint();
+        repaint(); history.repaint(); readouts.repaint(); spectrum.repaint(); stereo.repaint(); levels.repaint();
     });
 }
 
@@ -1198,8 +1364,17 @@ void LoudmixEditor::timerCallback()
     const int rc = proc.resetCount.load();
     if (rc != lastResetCount) { lastResetCount = rc; history.clear(); spectrum.clearHold(); integrated = -200.0; lra = 0.0; }
 
-    if (++statsTick >= 6) { statsTick = 0; computeStats(); askRepaint (readouts.getBoundsInParent()); }
-    else askRepaint (readouts.getBoundsInParent());
+    if (++statsTick >= 6) { statsTick = 0; computeStats(); }
+    {
+        // valeurs affichées (au dixième près) : le panneau n'est redessiné que si l'une d'elles change
+        auto q = [] (double v) { return (int64) std::llround (v * 10.0); };
+        const double tp = jmax (proc.tpMax[0].load(), proc.tpMax[1].load());
+        const int64 sig = q (proc.shortTerm.load()) * 31 + q (proc.momentary.load()) * 131 + q (integrated) * 1031 + q (lra) * 10007
+                        + q (loudmix::gainToDb (proc.tpMax[0].load())) * 100003 + q (loudmix::gainToDb (proc.tpMax[1].load())) * 1000003
+                        + q (proc.maxS.load()) * 7 + q (proc.maxM.load()) * 17 + q (psr) * 3 + (proc.measuredSec.load() >= 60.0f ? 1 : 0)
+                        + (int64) proc.unitsLU.load() * 99991 + (int64) proc.prm.target->load() * 9973 + (tp > 0 ? 1 : 0);
+        if (sig != lastReadoutsSig) { lastReadoutsSig = sig; askRepaint (readouts.getBoundsInParent()); }
+    }
 
     // changements de réglages (souris, automation, MIDI) -> ligne d'état
     auto& params = proc.getParameters();
@@ -1235,10 +1410,9 @@ void LoudmixEditor::timerCallback()
         if (pi >= 0) showStatus ("CC " + String (ll) + "  " + proc.getParameters()[pi]->getName (40));
     }
 
-    // fondus : ligne d'état et bouton de remise à zéro
-    const float target = (t - statusTime < 2.5) ? 1.0f : 0.0f;
-    const float na = target > statusAlpha ? jmin (target, statusAlpha + 0.28f) : jmax (target, statusAlpha - 0.11f);   // immobile une fois arrivé (sinon 100 / 89 % à chaque image = scintillement)
-    if (std::abs (na - statusAlpha) > 0.001f || (na > 0.0f && status != lastStatusDrawn)) { statusAlpha = na; lastStatusDrawn = status; askRepaint (pill().expanded (4).toNearestInt()); }
+    // ligne d'état : remplace tout de suite le nom de la cible, s'efface 2,5 s après le dernier réglage (pas de fondu croisé)
+    const float na = (t - statusTime < 2.5) ? 1.0f : 0.0f;
+    if (na != statusAlpha || (na > 0.0f && status != lastStatusDrawn)) { statusAlpha = na; lastStatusDrawn = status; askRepaint (pill().expanded (4).toNearestInt()); }
     if (resetFlash > 0.0f) { resetFlash = jmax (0.0f, resetFlash - 0.08f); askRepaint (resetRect().expanded (resetRect().getWidth()).toNearestInt()); }
 
     history.tick (integrated);

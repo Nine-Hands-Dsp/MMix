@@ -46,7 +46,7 @@ LoudmixProcessor::LoudmixProcessor()
 {
     auto g = [this] (const char* id) { return apvts.getRawParameterValue (id); };
     prm = { g ("target"), g ("freeze"), g ("reset"), g ("pause"), g ("autoReset") };
-    for (auto& v : tpPeak) v = 0.0f;
+    for (auto& v : tpPeak) v = -1.0f;                          // -1 = aucun bloc audio depuis la dernière lecture
     for (auto& v : tpMax) v = 0.0f;
     for (int i = 0; i < 128; ++i) { ccMap[i] = -1; ccMin[i] = 127; ccMax[i] = 0; }
     for (int i = 0; i < kMaxParams; ++i) { pendingValue[i] = 0.0f; pendingSet[i] = false; }
@@ -201,6 +201,7 @@ void LoudmixProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer& mid
     tpMax[1] = (float) (numCh > 1 ? meter.tpMax[1] : meter.tpMax[0]);
     momentary = (float) meter.momentary; shortTerm = (float) meter.shortTerm;
     maxM = (float) meter.maxM; maxS = (float) meter.maxS;
+    measuredSec = (float) ((double) meter.runSamples / sr);
     const double tiny = 1.0e-10;                                   // ~ -100 dBFS
     if (cLL + cRR > tiny)
     {
@@ -274,6 +275,8 @@ void LoudmixProcessor::getStateInformation (MemoryBlock& dest)
     state.setProperty ("specMode", specMode.load(), nullptr);
     state.setProperty ("specHold", specHold.load(), nullptr);
     state.setProperty ("tpMode", tpMode.load(), nullptr);
+    state.setProperty ("unitsLU", unitsLU.load(), nullptr);
+    state.setProperty ("platforms", platformsView.load(), nullptr);
     String map;
     for (int c = 0; c < 128; ++c)
         if (ccMap[c].load() >= 0)
@@ -294,10 +297,12 @@ void LoudmixProcessor::setStateInformation (const void* data, int size)
         uiSizeIdx = -1;   // NINEHANDS_SIZE_SESSION : la fenetre rouvre a la taille par defaut du plugin (taille de l'instance gardee pendant la session seulement)
         glowIdx    = jlimit (0, 3, (int) t.getProperty ("glow", 2));
         historyIdx = jlimit (0, 3, (int) t.getProperty ("history", 1));
-        scaleIdx   = jlimit (0, 2, (int) t.getProperty ("scale", 0));
+        scaleIdx   = jlimit (0, 3, (int) t.getProperty ("scale", 0));
         specMode   = jlimit (0, 1, (int) t.getProperty ("specMode", 0));
         specHold   = (bool) t.getProperty ("specHold", true);
-        tpMode     = jlimit (0, 1, (int) t.getProperty ("tpMode", 0));
+        tpMode     = jlimit (0, 1, (int) t.getProperty ("tpMode", 1));
+        unitsLU    = (bool) t.getProperty ("unitsLU", false);
+        platformsView = (bool) t.getProperty ("platforms", false);
         for (auto& x : ccMap) x = -1;
         for (auto& e : StringArray::fromTokens (t.getProperty ("midiMap").toString(), ";", ""))
         {
