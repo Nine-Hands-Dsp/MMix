@@ -82,7 +82,7 @@ public:
     std::atomic<int>   channels { 2 };
 
     //------------------------------------------------------------------ réglages de l'interface (enregistrés avec le projet)
-    NineHandsSize::OwnSize ownSize;          // taille choisie pour cette fenêtre, enregistrée avec le projet
+    NineHandsSize::OwnSize ownSize;          // taille choisie pour cette fenêtre, le temps de la session
     std::atomic<int>  glowIdx { 2 };          // 25 / 50 / 75 / 100 %
     std::atomic<int>  historyIdx { 1 };       // 10 s / 30 s / 1 min / 5 min
     std::atomic<int>  scaleIdx { 0 };         // cible +9 / -27, EBU +9, 0 à -60 LUFS
