@@ -970,7 +970,9 @@ LoudmixEditor::LoudmixEditor (LoudmixProcessor& p)
     setResizable (true, true);
     setResizeLimits (kW, kH, kMaxW, kMaxH);
     getConstrainer()->setFixedAspectRatio ((double) kW / kH);
-    setScaleIndex (nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3));   // taille de l'instance, sinon taille par défaut choisie
+    // taille de la fenêtre : celle choisie pour elle (enregistrée avec le projet), sinon la taille par défaut
+    sizeKeeper.open (*this, nhsize::file ("LoudMix"), proc.ownSize, { { 60, scaleWidth (0) }, { 75, scaleWidth (1) }, { 100, scaleWidth (2) } },
+                     kMaxW, [this] (int w) { setSize (w, w * kH / kW); }, NineHandsSize::SizeKeeper::byWidth);
 
     for (auto* prm : proc.getParameters()) lastVals.push_back (prm->getValue());
     {   // la fenêtre était fermée : on jette ce qui s'est accumulé, l'historique repart de maintenant
@@ -996,12 +998,6 @@ int LoudmixEditor::scaleWidth (int idx)
 {
     static const int ws[3] = { kW, 1200, 1600 };
     return ws[jlimit (0, 2, idx)];
-}
-
-void LoudmixEditor::setScaleIndex (int idx)
-{
-    const int w = scaleWidth (idx);
-    setSize (w, w * kH / kW);
 }
 
 void LoudmixEditor::resized()
@@ -1247,17 +1243,6 @@ void LoudmixEditor::showMainMenu()
     }
     if (proc.learnParam.load() >= 0) midi.addItem (161, "Cancel MIDI Learn");
     midi.addItem (162, "Clear All MIDI");
-    static const char* sz[3] = { "60 %", "75 %", "100 %" };
-    const int defSz = nhsize::defaultIndex ("LoudMix", 3);
-    const int cur = nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3);
-    PopupMenu defSizes;
-    for (int i = 0; i < 3; ++i)
-    {
-        size.addItem (170 + i, String (sz[i]) + (i == defSz ? "  (Default)" : ""), true, cur == i);
-        defSizes.addItem (nhsize::idDefault + i, sz[i], true, i == defSz);
-    }
-    size.addSeparator();
-    size.addSubMenu ("Default Size", defSizes);     // taille des nouvelles fenêtres, commune à toutes les instances
     for (int i = 0; i < 4; ++i) gl.addItem (180 + i, String ((i + 1) * 25) + " %", true, proc.glowIdx.load() == i);
     m.addSubMenu ("Loudness Target", tgt);
     m.addSeparator();
@@ -1275,7 +1260,7 @@ void LoudmixEditor::showMainMenu()
     m.addSubMenu ("Analyzer", spec);
     m.addSeparator();
     m.addSubMenu ("MIDI", midi);
-    m.addSubMenu ("Plugin Size", size);
+    m.addSubMenu ("Plugin Size", sizeKeeper.menu());
     m.addSubMenu ("Glow Intensity", gl);
     m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this, alive = Component::SafePointer<Component> (this)] (int r)
     {
@@ -1295,8 +1280,7 @@ void LoudmixEditor::showMainMenu()
         else if (r == 155) { SystemClipboard::copyTextToClipboard (measurementsText()); showStatus ("MEASUREMENTS COPIED"); }
         else if (r == 161) proc.learnParam = -1;
         else if (r == 162) for (auto& x : proc.ccMap) x = -1;
-        else if (r >= 170 && r < 173) { proc.uiSizeIdx = r - 170; setScaleIndex (r - 170); }
-        else if (r >= nhsize::idDefault && r < nhsize::idDefault + 3) { nhsize::setDefaultIndex ("LoudMix", r - nhsize::idDefault); proc.uiSizeIdx = -1; setScaleIndex (r - nhsize::idDefault); }
+        else if (sizeKeeper.handle (r)) {}
         else if (r >= 180 && r < 184) proc.glowIdx = r - 180;
         else if (r >= 190 && r < 190 + LoudmixProcessor::kMaxParams) proc.learnParam = r - 190;
         repaint(); history.repaint(); readouts.repaint(); spectrum.repaint(); stereo.repaint(); levels.repaint();
@@ -1321,20 +1305,8 @@ void LoudmixEditor::useSoftwareRenderer()
 
 void LoudmixEditor::trackHostWindow()
 {
-    if (auto* peer = getPeer())
-    {
-        void* handle = peer->getNativeHandle();
-        if (handle != nullptr && ! hostLock.isAttachedTo (handle))
-        {
-            Component::SafePointer<Component> top (&peer->getComponent());
-            hostLock.attach (handle, [top] { return top != nullptr ? top->getWidth() : 0; });
-            hostLock.setMinimumSize (kW, kH);
-            hostLock.setMaximumSize (kMaxW, kMaxH);
-            hostLock.enforceNow();
-        }
-        if (getWidth() < kW - 2) hostLock.enforceNow();
-    }
-    else hostLock.detach();
+    hostLock.setLimits (kW, kH, kMaxW, kMaxH);
+    hostLock.track (*this);
 }
 
 void LoudmixEditor::parentHierarchyChanged() { useSoftwareRenderer(); trackHostWindow(); }
@@ -1360,7 +1332,7 @@ void LoudmixEditor::timerCallback()
 {
     const double t = nowS();
     if ((void*) getPeer() != lastPeer || t - lastRendererCheck > 1.0) { useSoftwareRenderer(); trackHostWindow(); }
-    sizeKeeper.tick (*this, getWidth(), [this] { return scaleWidth (nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3)); }, [this] (int) { setScaleIndex (nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3)); });
+    sizeKeeper.tick();
     if (pendingSince > 0.0 && t - pendingSince > 1.5 && isShowing())                 // chien de garde
     {
         lastPeer = nullptr; useSoftwareRenderer(); repaint(); pendingSince = 0.0;
