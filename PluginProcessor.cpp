@@ -268,7 +268,7 @@ void LoudmixProcessor::clearMidiFor (int pi)
 void LoudmixProcessor::getStateInformation (MemoryBlock& dest)
 {
     auto state = apvts.copyState();
-    state.setProperty ("uiSize", uiSizeIdx.load(), nullptr);
+    state.removeProperty ("uiSize", nullptr);
     state.setProperty ("glow", glowIdx.load(), nullptr);
     state.setProperty ("history", historyIdx.load(), nullptr);
     state.setProperty ("scale", scaleIdx.load(), nullptr);
@@ -293,8 +293,6 @@ void LoudmixProcessor::setStateInformation (const void* data, int size)
         auto t = ValueTree::fromXml (*xml);
         if (! t.isValid()) return;
         apvts.replaceState (t);
-        uiSizeIdx  = (int) t.getProperty ("uiSize", -1);
-        uiSizeIdx = -1;   // NINEHANDS_SIZE_SESSION : la fenetre rouvre a la taille par defaut du plugin (taille de l'instance gardee pendant la session seulement)
         glowIdx    = jlimit (0, 3, (int) t.getProperty ("glow", 2));
         historyIdx = jlimit (0, 3, (int) t.getProperty ("history", 1));
         scaleIdx   = jlimit (0, 3, (int) t.getProperty ("scale", 0));

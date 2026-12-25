@@ -1,5 +1,13 @@
 # LoudMix - historique des modifications
 
+## 1.2.1 (25 déc. 2026)
+- Barre de presets : les flèches ◀ ▶ restent toujours affichées, même pendant un réglage, et un clic agit aussi à ce moment-là.
+- Le menu des presets s'ouvre centré sur la barre.
+- L'écran des presets n'est plus jamais vide.
+- Taille par défaut de la fenêtre : elle est gardée dans tous les cas (projet rouvert, chaîne ou preset rappelé), et les fenêtres déjà ouvertes la suivent.
+- Changer de cible affiche directement son nom.
+- Menus communs avec une majuscule à chaque mot.
+
 ## 1.2.0 (25 déc. 2026)
 - Maximums momentané et court terme exacts, même sur des sons très courts (ils pouvaient être sous-estimés de plus de 0,5 dB).
 - True peak conforme à la norme EBU par défaut ; le mode haute précision reste au choix (clic droit > True Peak) et l'en-tête indique quand on sort du mode EBU.

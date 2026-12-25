@@ -1,5 +1,4 @@
 #include "PluginEditor.h"
-#include "NineHandsDefaultSize.h"
 #include "NineHandsStatusText.h"
 #include "BinaryData.h"
 
@@ -985,7 +984,7 @@ LoudmixEditor::LoudmixEditor (LoudmixProcessor& p)
     startTimerHz (30);
 }
 
-LoudmixEditor::~LoudmixEditor() { stopTimer(); hostLock.detach(); }
+LoudmixEditor::~LoudmixEditor() { PopupMenu::dismissAllActiveMenus(); stopTimer(); hostLock.detach(); }
 
 Font LoudmixEditor::font (int w, float h) const
 {
@@ -993,10 +992,16 @@ Font LoudmixEditor::font (int w, float h) const
     return fnt (w == 0 ? fonts.reg : w == 1 ? fonts.med : fonts.bold, h);
 }
 
-void LoudmixEditor::setScaleIndex (int idx)
+int LoudmixEditor::scaleWidth (int idx)
 {
     static const int ws[3] = { kW, 1200, 1600 };
-    setSize (ws[jlimit (0, 2, idx)], ws[jlimit (0, 2, idx)] * kH / kW);
+    return ws[jlimit (0, 2, idx)];
+}
+
+void LoudmixEditor::setScaleIndex (int idx)
+{
+    const int w = scaleWidth (idx);
+    setSize (w, w * kH / kW);
 }
 
 void LoudmixEditor::resized()
@@ -1048,37 +1053,34 @@ void LoudmixEditor::paint (Graphics& g)
         g.fillRoundedRectangle (p, p.getHeight() * 0.5f);
         g.setColour (col::pillBorder);
         g.drawRoundedRectangle (p.reduced (0.5f), p.getHeight() * 0.5f, 1.0f);
-        // jamais les deux textes en même temps : la ligne d'état remplace tout de suite le nom de la cible
-        const bool showStatusLine = statusAlpha > 0.5f;
-        const float a = 1.0f;
-        if (! showStatusLine)
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto rr = side == 0 ? pillPrev() : pillNext();
+            const bool hl = hoverZone == (side == 0 ? 1 : 2);
+            Path t;
+            const float cx = rr.getCentreX() + (side == 0 ? 2.0f : -2.0f) * s, cy = rr.getCentreY(), h = 5.5f * 0.548f * s * 1.75f;
+            if (side == 0) t.addTriangle (cx + h * 0.6f, cy - h, cx + h * 0.6f, cy + h, cx - h * 0.8f, cy);
+            else           t.addTriangle (cx - h * 0.6f, cy - h, cx - h * 0.6f, cy + h, cx + h * 0.8f, cy);
+            g.setColour (hl ? Colours::white : col::text.withAlpha (0.6f));
+            g.fillPath (t);
+        }
+        if (statusAlpha > 0.0f)                                // la ligne d'état remplace le nom entre les flèches, toujours affichées
+        {
+            g.setFont (font (1, 12.0f * s));
+            g.setColour (col::accentHi);
+            nhstatus::draw (g, status, p.reduced (p.getHeight() * 0.95f, 0), Justification::centred);   // chiffres à chasse fixe
+        }
+        else
         {
             const auto& tg = proc.currentTarget();
             const String nm = tg.shortName, lu = "  " + String ((int) tg.lufs) + (String (tg.shortName).startsWith ("ATSC") ? " LKFS" : " LUFS");
             const auto f1 = font (1, 12.0f * s), f2 = font (0, 12.0f * s);
             const float w1 = GlyphArrangement::getStringWidth (f1, nm), w2 = GlyphArrangement::getStringWidth (f2, lu);
             const float x = p.getCentreX() - (w1 + w2) * 0.5f;
-            g.setFont (f1); g.setColour (col::text.withAlpha (a));
+            g.setFont (f1); g.setColour (col::text);
             g.drawText (nm, Rectangle<float> (x, p.getY(), w1 + 2, p.getHeight()), Justification::centredLeft, false);
-            g.setFont (f2); g.setColour (col::accentHi.withAlpha (a));
+            g.setFont (f2); g.setColour (col::accentHi);
             g.drawText (lu, Rectangle<float> (x + w1, p.getY(), w2 + 2, p.getHeight()), Justification::centredLeft, false);
-            for (int side = 0; side < 2; ++side)
-            {
-                const auto rr = side == 0 ? pillPrev() : pillNext();
-                const bool hl = hoverZone == (side == 0 ? 1 : 2);
-                Path t;
-                const float cx = rr.getCentreX() + (side == 0 ? 2.0f : -2.0f) * s, cy = rr.getCentreY(), h = 5.5f * 0.548f * s * 1.75f;
-                if (side == 0) t.addTriangle (cx + h * 0.6f, cy - h, cx + h * 0.6f, cy + h, cx - h * 0.8f, cy);
-                else           t.addTriangle (cx - h * 0.6f, cy - h, cx - h * 0.6f, cy + h, cx + h * 0.8f, cy);
-                g.setColour ((hl ? Colours::white : col::text.withAlpha (0.6f)).withMultipliedAlpha (a));
-                g.fillPath (t);
-            }
-        }
-        else
-        {
-            g.setFont (font (1, 12.0f * s));
-            g.setColour (col::accentHi);
-            nhstatus::draw (g, status, p.reduced (p.getHeight() * 0.5f, 0), Justification::centred);   // chiffres à chasse fixe
         }
     }
 
@@ -1138,14 +1140,14 @@ void LoudmixEditor::mouseDown (const MouseEvent& e)
     const auto p = e.position;
     if (e.mods.isPopupMenu())
     {
-        if (pill().contains (p)) { showParamMidiMenu ("target", "Loudness target"); return; }
+        if (pill().contains (p)) { showParamMidiMenu ("target", "Loudness Target"); return; }
         if (resetRect().contains (p)) { showParamMidiMenu ("reset", "Reset"); return; }
         showMainMenu();
         return;
     }
     if (pill().contains (p))
     {
-        if (statusAlpha > 0.05f) { statusTime = -10.0; return; }
+        statusTime = -10.0;                                    // la ligne d'état ne bloque pas les clics
         const int n = (int) LoudmixProcessor::targets().size();
         const int cur = (int) proc.prm.target->load();
         if (pillPrev().contains (p)) proc.setParam ("target", (float) ((cur - 1 + n) % n));
@@ -1170,8 +1172,9 @@ void LoudmixEditor::showParamMidiMenu (const char* id, const String& title)
     m.addItem (1, "MIDI Learn", true, proc.learnParam.load() == pi);
     if (cc >= 0) m.addItem (2, "Clear MIDI");
     if (proc.learnParam.load() >= 0) m.addItem (3, "Cancel MIDI Learn");
-    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this, pi] (int r)
+    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this, pi, alive = Component::SafePointer<Component> (this)] (int r)
     {
+        if (alive == nullptr) return;
         if (r == 1) proc.learnParam = pi;
         else if (r == 2) proc.clearMidiFor (pi);
         else if (r == 3) proc.learnParam = -1;
@@ -1184,8 +1187,9 @@ void LoudmixEditor::showTargetMenu()
     LoudmixMenu::addHeader (m, fonts, LoudmixMenu::icoAnalyzer, col::accent, "Loudness Target", "Integrated " + (integrated > -199 ? String (integrated, 1) + " LUFS" : String ("Not Measured Yet")));
     const auto& t = LoudmixProcessor::targets();
     for (int i = 0; i < (int) t.size(); ++i) m.addItem (100 + i, t[(size_t) i].name, true, (int) proc.prm.target->load() == i);
-    m.showMenuAsync (PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (pill().toNearestInt())), [this] (int r)
+    m.showMenuAsync (NineHandsWindow::centredOn (m, menuLnf, localAreaToGlobal (pill().toNearestInt())), [this, alive = Component::SafePointer<Component> (this)] (int r)
     {
+        if (alive == nullptr) return;
         if (r >= 100) proc.setParam ("target", (float) (r - 100));
         repaint(); history.repaint(); readouts.repaint();
     });
@@ -1273,8 +1277,9 @@ void LoudmixEditor::showMainMenu()
     m.addSubMenu ("MIDI", midi);
     m.addSubMenu ("Plugin Size", size);
     m.addSubMenu ("Glow Intensity", gl);
-    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this] (int r)
+    m.showMenuAsync (PopupMenu::Options().withMousePosition(), [this, alive = Component::SafePointer<Component> (this)] (int r)
     {
+        if (alive == nullptr) return;
         if (r >= 100 && r < 120) proc.setParam ("target", (float) (r - 100));
         else if (r >= 120 && r < 124) proc.scaleIdx = r - 120;
         else if (r == 126 || r == 127) { proc.unitsLU = r == 127; showStatus (r == 127 ? "UNITS  LU (RELATIVE TO TARGET)" : "UNITS  LUFS"); }
@@ -1355,6 +1360,7 @@ void LoudmixEditor::timerCallback()
 {
     const double t = nowS();
     if ((void*) getPeer() != lastPeer || t - lastRendererCheck > 1.0) { useSoftwareRenderer(); trackHostWindow(); }
+    sizeKeeper.tick (*this, getWidth(), [this] { return scaleWidth (nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3)); }, [this] (int) { setScaleIndex (nhsize::openIndex ("LoudMix", proc.uiSizeIdx.load(), 3)); });
     if (pendingSince > 0.0 && t - pendingSince > 1.5 && isShowing())                 // chien de garde
     {
         lastPeer = nullptr; useSoftwareRenderer(); repaint(); pendingSince = 0.0;
@@ -1389,9 +1395,9 @@ void LoudmixEditor::timerCallback()
             if (rp == nullptr) continue;
             const String id = rp->paramID;
             if (id == "reset") { if (v > 0.5f) { resetFlash = 1.0f; showStatus ("METERS RESET"); } continue; }
+            if (id == "target") { statusTime = -10.0; facade = true; continue; }     // la pastille montre déjà la nouvelle cible
             String txt = rp->getName (40).toUpperCase() + "  ";
-            if (id == "target") txt = "TARGET  " + String (proc.currentTarget().name).toUpperCase();
-            else txt << (v > 0.5f ? "ON" : "OFF");
+            txt << (v > 0.5f ? "ON" : "OFF");
             showStatus (txt);
             facade = true;
         }
@@ -1410,9 +1416,9 @@ void LoudmixEditor::timerCallback()
         if (pi >= 0) showStatus ("CC " + String (ll) + "  " + proc.getParameters()[pi]->getName (40));
     }
 
-    // ligne d'état : remplace tout de suite le nom de la cible, s'efface 2,5 s après le dernier réglage (pas de fondu croisé)
-    const float na = (t - statusTime < 2.5) ? 1.0f : 0.0f;
-    if (na != statusAlpha || (na > 0.0f && status != lastStatusDrawn)) { statusAlpha = na; lastStatusDrawn = status; askRepaint (pill().expanded (4).toNearestInt()); }
+    // fondus : ligne d'état et bouton de remise à zéro
+    const float na = t - statusTime < 2.5 && status.isNotEmpty() ? 1.0f : 0.0f;       // ligne d'état sans fondu ; ensuite le nom revient, jamais d'écran vide
+    if (std::abs (na - statusAlpha) > 0.001f || (na > 0.0f && status != lastStatusDrawn)) { statusAlpha = na; lastStatusDrawn = status; askRepaint (pill().expanded (4).toNearestInt()); }
     if (resetFlash > 0.0f) { resetFlash = jmax (0.0f, resetFlash - 0.08f); askRepaint (resetRect().expanded (resetRect().getWidth()).toNearestInt()); }
 
     history.tick (integrated);
